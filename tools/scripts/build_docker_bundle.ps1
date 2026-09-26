@@ -478,7 +478,12 @@ $checksumLines = foreach ($file in $checksumFiles) {
     $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $relativePath"
 }
-[System.IO.File]::WriteAllLines((Join-Path $bundleDirectory "SHA256SUMS"), $checksumLines, [System.Text.UTF8Encoding]::new($false))
+# WriteAllLines would use the platform newline, so on Windows every line ends in
+# CRLF. `sha256sum -c` in load-and-run.sh then reads a trailing CR as part of
+# each filename and reports every file as unreadable, so the launcher aborts
+# before loading a single image. The launcher is a Linux script: emit LF.
+$checksumText = ($checksumLines -join "`n") + "`n"
+[System.IO.File]::WriteAllText((Join-Path $bundleDirectory "SHA256SUMS"), $checksumText, [System.Text.UTF8Encoding]::new($false))
 
 Write-Step "Compress the portable bundle"
 New-Item -ItemType Directory -Path $outputFull -Force | Out-Null
