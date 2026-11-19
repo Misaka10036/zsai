@@ -6,9 +6,9 @@
         "zh": "Seafile 日报汇总周报"
     },
     "description": {
-        "en": "Fetch this week daily reports and MES production data from Seafile, synthesize a structured weekly report, and publish it.",
+        "en": "Fetch daily reports from Seafile, read weekly MES facts from snapshots or PostgreSQL, review the report, and publish an illustrated PDF.",
         "de": "Holt die Tagesberichte der Woche aus Seafile, erstellt einen strukturierten Wochenbericht und schreibt ihn in den Wochenbericht-Datensatz.",
-        "zh": "从 Seafile 拉取本周日报和 PostgreSQL MES 镜像中的生产数据，综合成周报并写入周报资料库。"
+        "zh": "从 Seafile 拉取日报，从数据库镜像或 PostgreSQL 直连取得周统计，经审校修订生成图文周报。"
     },
     "canvas_type": "Recommended",
     "canvas_types": [
@@ -25,7 +25,7 @@
                     "component_name": "Begin",
                     "params": {
                         "mode": "task",
-                        "prologue": "绑定日报、数据库镜像的 Seafile 数据源和周报资料库后运行或定时。例如：生成本周周报",
+                        "prologue": "配置日报资料库、应交人员和应交星期，选择生产数据源并绑定周报发布位置。可请求生成上周、本周或指定 ISO 周的生产经营周报。",
                         "inputs": {},
                         "enablePrologue": true
                     }
@@ -41,11 +41,11 @@
                     "params": {
                         "connector_id": "",
                         "path": "/日报",
-                        "filename_regex": "(?:(?P<author>[^/\\\\]+)-)?(?P<date>\\\\d{4}[-./]\\\\d{1,2}[-./]\\\\d{1,2}).*\\\\.(md|docx|txt)$",
-                        "week_mode": "this_week",
+                        "filename_regex": "(?:(?P<author>[^/\\\\]+)-)?(?P<date>\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}).*\\.(md|markdown|docx|txt)$",
+                        "week_mode": "last_complete_week",
                         "timezone": "Asia/Shanghai",
                         "expected_authors": [],
-                        "require_complete": false,
+                        "require_complete": true,
                         "default_repo_id": "",
                         "action": "search",
                         "outputs": {
@@ -57,7 +57,14 @@
                                 "type": "string",
                                 "value": ""
                             }
-                        }
+                        },
+                        "expected_weekdays": [
+                            1,
+                            2,
+                            3,
+                            4,
+                            5
+                        ]
                     }
                 },
                 "upstream": [
@@ -87,8 +94,21 @@
                             "formalized_content": {
                                 "type": "string",
                                 "value": ""
+                            },
+                            "report_evidence": {
+                                "type": "string",
+                                "value": ""
+                            },
+                            "report_sources": {
+                                "type": "string",
+                                "value": ""
                             }
-                        }
+                        },
+                        "source_type": "postgresql",
+                        "postgres_schema": "public",
+                        "postgres_batch_size": 2000,
+                        "query_timeout": 120,
+                        "daily_data": "{Seafile:DailyFetch@json}"
                     }
                 },
                 "upstream": [
@@ -97,7 +117,7 @@
             },
             "Agent:WeeklySynthesizer": {
                 "downstream": [
-                    "DatasetWrite:WeeklyPublish"
+                    "StringTransform:DraftReport"
                 ],
                 "obj": {
                     "component_name": "Agent",
@@ -111,16 +131,33 @@
                         "frequencyPenaltyEnabled": false,
                         "frequency_penalty": 0.7,
                         "llm_id": "",
-                        "maxTokensEnabled": false,
-                        "max_retries": 3,
-                        "max_rounds": 4,
-                        "max_tokens": 4096,
+                        "maxTokensEnabled": true,
+                        "max_retries": 1,
+                        "max_rounds": 8,
+                        "max_tokens": 1600,
                         "mcp": [],
                         "message_history_window_size": 12,
                         "outputs": {
-                            "content": {
-                                "type": "string",
-                                "value": ""
+                            "structured": {
+                                "type": "object",
+                                "properties": {
+                                    "actions": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "string",
+                                            "enum": [
+                                                "orders",
+                                                "quality",
+                                                "equipment",
+                                                "reporting"
+                                            ]
+                                        }
+                                    }
+                                },
+                                "required": [
+                                    "actions"
+                                ],
+                                "value": {}
                             }
                         },
                         "presencePenaltyEnabled": false,
@@ -128,10 +165,10 @@
                         "prompts": [
                             {
                                 "role": "user",
-                                "content": "用户请求：{sys.query}\\n\\n本周标识：{Seafile:DailyFetch@json.week_id}\\n覆盖状态：{Seafile:DailyFetch@json.coverage_status}\\n缺交：{Seafile:DailyFetch@json.missing_authors}\\n\\n日报原文：\\n{Seafile:DailyFetch@formalized_content}\\n\\n生产数据库摘要：\\n{ProductionData:WeeklyFetch@formalized_content}"
+                                "content": "任务用途 {sys.query}\n\n<可读日报>\n{Seafile:DailyFetch@formalized_content}\n</可读日报>\n\n<同周MES>\n{ProductionData:WeeklyFetch@formalized_content}\n</同周MES>"
                             }
                         ],
-                        "sys_prompt": "你是周报主编。只根据 Seafile 拉到的日报和生产数据库摘要写中文周报，不要编造未出现的事实。数据库统计应参与本周摘要、指标与交付物、风险判断，并明确区分日报陈述和数据库事实。\\n\\n先调用 ThemeAnalyst、RiskAnalyst、MetricsAnalyst 三个子智能体，再调用 ContinuityAnalyst 对照上周周报（如有）。然后输出一份完整 Markdown 周报，结构必须是：\\n## 1. 本周摘要\\n## 2. 覆盖与缺交\\n## 3. 按人进展\\n## 4. 跨团队主题与计划对照\\n## 5. 生产数据\\n## 6. 风险、阻塞与依赖\\n## 7. 指标与交付物\\n## 8. 与上周对照\\n## 9. 下周关注\\n## 附录. 源文件清单\\n\\n缺日报时在第 2 节写明；数据库为空或读取失败时也要明确说明。",
+                        "sys_prompt": "你是周报主编。根据输入证据选择两到三项下周核查行动，只输出 JSON，格式为 {\"actions\":[\"orders\",\"quality\"]}。actions 只能使用以下代码，禁止输出自编行动、人数、产量或状态。\norders — 生产计划负责人核对日报中的工单、批次和 MES 工序登记日期，形成逐项差异清单。\nquality — 质量负责人核对涉及批次的检验结论和放行凭据，记录仍待确认的批次与文件。\nequipment — 设备负责人抽查事件记录的时间、设备编号和维护凭据，列出需要现场复核的事件。\nreporting — 班组负责人核对人员日报的日期、来源文件和工单编号，记录需要补充的信息。",
                         "temperature": 0.2,
                         "temperatureEnabled": true,
                         "tools": [
@@ -149,10 +186,10 @@
                                     "frequencyPenaltyEnabled": false,
                                     "frequency_penalty": 0.7,
                                     "llm_id": "",
-                                    "maxTokensEnabled": false,
+                                    "maxTokensEnabled": true,
                                     "max_retries": 3,
                                     "max_rounds": 1,
-                                    "max_tokens": 256,
+                                    "max_tokens": 1400,
                                     "mcp": [],
                                     "message_history_window_size": 12,
                                     "outputs": {
@@ -166,10 +203,10 @@
                                     "prompts": [
                                         {
                                             "role": "user",
-                                            "content": "根据日报和生产数据库摘要归纳本周主题与计划对照。\\n{Seafile:DailyFetch@formalized_content}\\n\\n{ProductionData:WeeklyFetch@formalized_content}"
+                                            "content": "根据日报和生产数据库摘要归纳本周主题与计划对照。\n{Seafile:DailyFetch@formalized_content}\n\n{ProductionData:WeeklyFetch@formalized_content}"
                                         }
                                     ],
-                                    "sys_prompt": "你是主题分析员。只依据日报和生产数据库摘要列出 3-6 个主题；人员归属只从日报提取。不要写周报全文。",
+                                    "sys_prompt": "你是生产经营分析员。依据日报与MES统计，用业务语言归纳3至4点：生产安排与工序执行的节奏、集中日期、对交付的潜在影响和核查建议。记录不能当产量，不凭不同业务记录的比例推算达成率；没有原因证据不下因果结论。人员进展仅来自真实日报，模拟内容单列。不要逐表复述，不写表名或字段名。每点给出事实、含义、建议，400字内。",
                                     "temperature": 0.2,
                                     "temperatureEnabled": true,
                                     "tools": [],
@@ -177,7 +214,8 @@
                                     "top_p": 0.3,
                                     "user_prompt": "",
                                     "visual_files_var": "",
-                                    "cite": true
+                                    "cite": true,
+                                    "require_full_prompt": true
                                 }
                             },
                             {
@@ -194,10 +232,10 @@
                                     "frequencyPenaltyEnabled": false,
                                     "frequency_penalty": 0.7,
                                     "llm_id": "",
-                                    "maxTokensEnabled": false,
+                                    "maxTokensEnabled": true,
                                     "max_retries": 3,
                                     "max_rounds": 1,
-                                    "max_tokens": 256,
+                                    "max_tokens": 1400,
                                     "mcp": [],
                                     "message_history_window_size": 12,
                                     "outputs": {
@@ -211,10 +249,10 @@
                                     "prompts": [
                                         {
                                             "role": "user",
-                                            "content": "从日报和生产数据库摘要提取风险、阻塞、依赖。\\n{Seafile:DailyFetch@formalized_content}\\n\\n{ProductionData:WeeklyFetch@formalized_content}"
+                                            "content": "从日报和生产数据库摘要提取风险、阻塞、依赖。\n{Seafile:DailyFetch@formalized_content}\n\n{ProductionData:WeeklyFetch@formalized_content}"
                                         }
                                     ],
-                                    "sys_prompt": "你是风险分析员。列出风险/阻塞/依赖，没有就写「未见明确风险」。不要编造。",
+                                    "sys_prompt": "你是生产风险分析员。只列有证据支持的交付、质量、设备风险和决策盲区，每项写业务影响、建议牵头岗位、可检查的关闭条件。缺少检验结论不等于产品不合格；事件条数不证明在线率或故障；模拟恢复不等于真实闭环。推测和建议明确标记。用业务语言，不写表名、字段名或状态码，400字内。",
                                     "temperature": 0.2,
                                     "temperatureEnabled": true,
                                     "tools": [],
@@ -222,7 +260,8 @@
                                     "top_p": 0.3,
                                     "user_prompt": "",
                                     "visual_files_var": "",
-                                    "cite": true
+                                    "cite": true,
+                                    "require_full_prompt": true
                                 }
                             },
                             {
@@ -239,10 +278,10 @@
                                     "frequencyPenaltyEnabled": false,
                                     "frequency_penalty": 0.7,
                                     "llm_id": "",
-                                    "maxTokensEnabled": false,
+                                    "maxTokensEnabled": true,
                                     "max_retries": 3,
                                     "max_rounds": 1,
-                                    "max_tokens": 256,
+                                    "max_tokens": 1400,
                                     "mcp": [],
                                     "message_history_window_size": 12,
                                     "outputs": {
@@ -256,10 +295,10 @@
                                     "prompts": [
                                         {
                                             "role": "user",
-                                            "content": "从日报和生产数据库摘要提取指标与交付物。\\n{Seafile:DailyFetch@formalized_content}\\n\\n{ProductionData:WeeklyFetch@formalized_content}"
+                                            "content": "从日报和生产数据库摘要提取指标与交付物。\n{Seafile:DailyFetch@formalized_content}\n\n{ProductionData:WeeklyFetch@formalized_content}"
                                         }
                                     ],
-                                    "sys_prompt": "你是指标分析员。只摘录日报或生产数据库摘要里出现的数字、里程碑、交付物，并标明来源。没有就写「未见量化指标」。",
+                                    "sys_prompt": "你是经营指标分析员。核对关键数量的业务含义、时间口径和可比较性，优先给出同一指标的日峰值、占比、变化及清楚的中文解释。记录数不等于产品数量，不同业务记录不可相除为达成率；未验证状态码不映射业务状态。缺少有效结果或分母不算合格率或OEE。不要输出跨表记录总数，不写表名或字段名。无有效经营指标时说明哪些决策暂时无法支持，400字内。",
                                     "temperature": 0.2,
                                     "temperatureEnabled": true,
                                     "tools": [],
@@ -267,7 +306,8 @@
                                     "top_p": 0.3,
                                     "user_prompt": "",
                                     "visual_files_var": "",
-                                    "cite": true
+                                    "cite": true,
+                                    "require_full_prompt": true
                                 }
                             },
                             {
@@ -284,10 +324,10 @@
                                     "frequencyPenaltyEnabled": false,
                                     "frequency_penalty": 0.7,
                                     "llm_id": "",
-                                    "maxTokensEnabled": false,
+                                    "maxTokensEnabled": true,
                                     "max_retries": 3,
                                     "max_rounds": 2,
-                                    "max_tokens": 256,
+                                    "max_tokens": 1400,
                                     "mcp": [],
                                     "message_history_window_size": 12,
                                     "outputs": {
@@ -304,7 +344,7 @@
                                             "content": "对照上周周报（week_id={Seafile:DailyFetch@json.previous_week_id}）与本周日报，写延续、变化、未闭环事项。"
                                         }
                                     ],
-                                    "sys_prompt": "你是对照分析员。先用 Retrieval 按上周 week_id 检索周报资料库。没有上周周报就说明是首周。",
+                                    "sys_prompt": "你是周报对照分析员。先实际使用Retrieval按指定上一周week_id检索，只接受确切上一周且口径可比的资料。找不到时写“暂无可比的上周基线”，不能称首周或断言历史不存在。不要用本周或其他周充当上周，不编造环比。若有资料，用业务语言解释延续、变化、未闭环事项，模拟材料不得当作真实成果。300字内。",
                                     "temperature": 0.2,
                                     "temperatureEnabled": true,
                                     "tools": [
@@ -328,7 +368,17 @@
                                                 "top_k": 1024,
                                                 "top_n": 6,
                                                 "use_kg": false,
-                                                "query": "week_id:{Seafile:DailyFetch@json.previous_week_id} 周报"
+                                                "query": "生产经营周报 下周行动 未闭环事项",
+                                                "meta_data_filter": {
+                                                    "method": "manual",
+                                                    "manual": [
+                                                        {
+                                                            "key": "week_id",
+                                                            "op": "=",
+                                                            "value": "{Seafile:DailyFetch@json.previous_week_id}"
+                                                        }
+                                                    ]
+                                                }
                                             }
                                         }
                                     ],
@@ -336,7 +386,8 @@
                                     "top_p": 0.3,
                                     "user_prompt": "",
                                     "visual_files_var": "",
-                                    "cite": true
+                                    "cite": true,
+                                    "require_full_prompt": true
                                 }
                             }
                         ],
@@ -344,7 +395,9 @@
                         "top_p": 0.3,
                         "user_prompt": "",
                         "visual_files_var": "",
-                        "cite": true
+                        "cite": true,
+                        "require_full_prompt": true,
+                        "json_mode": true
                     }
                 },
                 "upstream": [
@@ -361,9 +414,9 @@
                         "dataset_ids": [],
                         "publish_policy": "auto",
                         "language": "zh",
-                        "content": "{Agent:WeeklySynthesizer@content}",
+                        "content": "{StringTransform:FinalReport@result}",
                         "week_id": "{Seafile:DailyFetch@json.week_id}",
-                        "output_format": "md",
+                        "output_format": "pdf",
                         "seafile_connector_id": "",
                         "seafile_repo_id": "周报",
                         "seafile_path": "/",
@@ -376,11 +429,14 @@
                                 "type": "string",
                                 "value": ""
                             }
-                        }
+                        },
+                        "production_data": "{ProductionData:WeeklyFetch@json}",
+                        "daily_data": "{Seafile:DailyFetch@json}",
+                        "final_review": "{Agent:FinalReview@structured}"
                     }
                 },
                 "upstream": [
-                    "Agent:WeeklySynthesizer"
+                    "Agent:FinalReview"
                 ]
             },
             "Message:Summary": {
@@ -389,13 +445,263 @@
                     "component_name": "Message",
                     "params": {
                         "content": [
-                            "周报已生成。\\n\\n{DatasetWrite:WeeklyPublish@formalized_content}\\n\\n---\\n\\n{Agent:WeeklySynthesizer@content}"
+                            "周报已生成。\n\n{DatasetWrite:WeeklyPublish@formalized_content}\n\n---\n\n{StringTransform:FinalReport@result}"
                         ]
                     }
                 },
                 "upstream": [
                     "DatasetWrite:WeeklyPublish"
                 ]
+            },
+            "Agent:ReportReview": {
+                "obj": {
+                    "component_name": "Agent",
+                    "params": {
+                        "delay_after_error": 1,
+                        "description": "检查业务可读性、事实与口径；合格原样通过，不合格只修订一版后交付PDF发布节点。",
+                        "exception_comment": "",
+                        "exception_default_value": "",
+                        "exception_goto": [],
+                        "exception_method": null,
+                        "frequencyPenaltyEnabled": false,
+                        "frequency_penalty": 0.7,
+                        "llm_id": "",
+                        "maxTokensEnabled": true,
+                        "max_retries": 1,
+                        "max_rounds": 1,
+                        "max_tokens": 2200,
+                        "mcp": [],
+                        "message_history_window_size": 12,
+                        "outputs": {
+                            "structured": {
+                                "type": "object",
+                                "properties": {
+                                    "passed_initial": {
+                                        "type": "boolean"
+                                    },
+                                    "issues": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "maxItems": 8
+                                    }
+                                },
+                                "required": [
+                                    "passed_initial",
+                                    "issues"
+                                ],
+                                "additionalProperties": false,
+                                "value": {}
+                            }
+                        },
+                        "presencePenaltyEnabled": false,
+                        "presence_penalty": 0.4,
+                        "prompts": [
+                            {
+                                "role": "user",
+                                "content": "<初稿>\n{StringTransform:DraftReport@result}\n</初稿>\n\n任务用途 {sys.query}\n\n<可读日报>\n{Seafile:DailyFetch@formalized_content}\n</可读日报>\n\n<同周MES>\n{ProductionData:WeeklyFetch@formalized_content}\n</同周MES>\n实际配置的应交人员日期组合数：{Seafile:DailyFetch@json.expected_count}。"
+                            }
+                        ],
+                        "sys_prompt": "你是独立审校员，以日报和 MES 为证据核对周报。检查真实 ISO 周、人员和日期表、编号匹配、资料来源以及建议。只报告正文与事实明显矛盾、遗漏人员日期、建议陈述未经取证的原因或要求跳过质量审批。建议核对凭据、任务和日期有效。源数据本身的未知状态和空值无需报为错误，完整表格由程序复核。只输出 JSON。没有问题时 issues 为 [] 且通过；有问题时不通过。 结构为 {\"passed_initial\":true,\"issues\":[]}。 应交日期和人员覆盖已按流程的实际名单及星期设置核验，不要求每位人员提交 ISO 周的七天日报。当前应交组合数以输入为准。报告已如实说明检验结论未知、记录有局限时，这属于披露，不是审校问题。",
+                        "temperature": 0.2,
+                        "temperatureEnabled": true,
+                        "tools": [],
+                        "topPEnabled": false,
+                        "top_p": 0.3,
+                        "user_prompt": "",
+                        "visual_files_var": "",
+                        "cite": false,
+                        "require_full_prompt": true,
+                        "json_mode": true
+                    }
+                },
+                "upstream": [
+                    "StringTransform:DraftReport"
+                ],
+                "downstream": [
+                    "Agent:ReportRevision"
+                ]
+            },
+            "Agent:ReportRevision": {
+                "obj": {
+                    "component_name": "Agent",
+                    "params": {
+                        "delay_after_error": 1,
+                        "description": "根据审校结果定稿：合格原样返回，不合格只重新撰写一版。",
+                        "exception_comment": "",
+                        "exception_default_value": "",
+                        "exception_goto": [],
+                        "exception_method": null,
+                        "frequencyPenaltyEnabled": false,
+                        "frequency_penalty": 0.7,
+                        "llm_id": "",
+                        "maxTokensEnabled": true,
+                        "max_retries": 1,
+                        "max_rounds": 1,
+                        "max_tokens": 1600,
+                        "mcp": [],
+                        "message_history_window_size": 12,
+                        "outputs": {
+                            "structured": {
+                                "type": "object",
+                                "properties": {
+                                    "actions": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "string",
+                                            "enum": [
+                                                "orders",
+                                                "quality",
+                                                "equipment",
+                                                "reporting"
+                                            ]
+                                        }
+                                    }
+                                },
+                                "required": [
+                                    "actions"
+                                ],
+                                "value": {}
+                            }
+                        },
+                        "presencePenaltyEnabled": false,
+                        "presence_penalty": 0.4,
+                        "prompts": [
+                            {
+                                "role": "user",
+                                "content": "<初稿>\n{StringTransform:DraftReport@result}\n</初稿>\n\n审校意见：{Agent:ReportReview@structured}\n\n任务用途 {sys.query}\n\n<可读日报>\n{Seafile:DailyFetch@formalized_content}\n</可读日报>\n\n<同周MES>\n{ProductionData:WeeklyFetch@formalized_content}\n</同周MES>"
+                            }
+                        ],
+                        "sys_prompt": "根据输入证据选择两到三项下周核查行动，只输出 JSON，格式为 {\"actions\":[\"orders\",\"quality\"]}。actions 只能使用以下代码，禁止输出自编行动、人数、产量或状态。\norders — 生产计划负责人核对日报中的工单、批次和 MES 工序登记日期，形成逐项差异清单。\nquality — 质量负责人核对涉及批次的检验结论和放行凭据，记录仍待确认的批次与文件。\nequipment — 设备负责人抽查事件记录的时间、设备编号和维护凭据，列出需要现场复核的事件。\nreporting — 班组负责人核对人员日报的日期、来源文件和工单编号，记录需要补充的信息。\n初稿建议如需修改，根据审校意见重新选择代码。",
+                        "temperature": 0.2,
+                        "temperatureEnabled": true,
+                        "tools": [],
+                        "topPEnabled": false,
+                        "top_p": 0.3,
+                        "user_prompt": "",
+                        "visual_files_var": "",
+                        "cite": false,
+                        "require_full_prompt": true,
+                        "json_mode": true
+                    }
+                },
+                "upstream": [
+                    "Agent:ReportReview"
+                ],
+                "downstream": [
+                    "StringTransform:FinalReport"
+                ]
+            },
+            "Agent:FinalReview": {
+                "obj": {
+                    "component_name": "Agent",
+                    "params": {
+                        "delay_after_error": 1,
+                        "description": "核对终稿中逐人逐日的日报汇总、同周生产统计及对照依据。",
+                        "exception_comment": "",
+                        "exception_default_value": "",
+                        "exception_goto": [],
+                        "exception_method": null,
+                        "frequencyPenaltyEnabled": false,
+                        "frequency_penalty": 0.7,
+                        "llm_id": "",
+                        "maxTokensEnabled": true,
+                        "max_retries": 1,
+                        "max_rounds": 1,
+                        "max_tokens": 2200,
+                        "mcp": [],
+                        "message_history_window_size": 12,
+                        "outputs": {
+                            "structured": {
+                                "type": "object",
+                                "properties": {
+                                    "passed": {
+                                        "type": "boolean"
+                                    }
+                                },
+                                "required": [
+                                    "passed"
+                                ],
+                                "additionalProperties": false,
+                                "value": {}
+                            }
+                        },
+                        "presencePenaltyEnabled": false,
+                        "presence_penalty": 0.4,
+                        "prompts": [
+                            {
+                                "role": "user",
+                                "content": "<终稿>\n{StringTransform:FinalReport@result}\n</终稿>\n\n任务用途 {sys.query}\n\n<可读日报>\n{Seafile:DailyFetch@formalized_content}\n</可读日报>\n\n<同周MES>\n{ProductionData:WeeklyFetch@formalized_content}\n</同周MES>\n实际配置的应交人员日期组合数：{Seafile:DailyFetch@json.expected_count}。"
+                            }
+                        ],
+                        "sys_prompt": "根据本周日报和 MES 证据裁定终稿。只返回 {\"passed\":true} 或 {\"passed\":false}，不要返回意见或备注。仅当终稿有事实矛盾、人员日期不符合已配置的覆盖数、来源错误或建议绕过审核时判不通过。当前日历按配置的人员和应交日计算，禁止额外要求 ISO 周七天日报。披露资料为模拟、质量结论未知或暂不能判断放行均符合要求。",
+                        "temperature": 0.2,
+                        "temperatureEnabled": true,
+                        "tools": [],
+                        "topPEnabled": false,
+                        "top_p": 0.3,
+                        "user_prompt": "",
+                        "visual_files_var": "",
+                        "cite": false,
+                        "require_full_prompt": true,
+                        "json_mode": true
+                    }
+                },
+                "upstream": [
+                    "StringTransform:FinalReport"
+                ],
+                "downstream": [
+                    "DatasetWrite:WeeklyPublish"
+                ]
+            },
+            "StringTransform:DraftReport": {
+                "upstream": [
+                    "Agent:WeeklySynthesizer"
+                ],
+                "downstream": [
+                    "Agent:ReportReview"
+                ],
+                "obj": {
+                    "component_name": "StringTransform",
+                    "params": {
+                        "method": "merge",
+                        "delimiters": [
+                            ","
+                        ],
+                        "script": "{ProductionData:WeeklyFetch@report_evidence}\n\n## 五、下周行动\n{% set selected = ({Agent:WeeklySynthesizer@structured.actions}|default('', true)).split(',') %}{% if not (('orders' in selected) or ('quality' in selected) or ('equipment' in selected) or ('reporting' in selected)) %}{% set selected = ['orders','quality'] %}{% endif %}\n{% if 'orders' in selected %}- 生产计划负责人核对日报中的工单、批次和 MES 工序登记日期，形成逐项差异清单。\n{% endif %}{% if 'quality' in selected %}- 质量负责人核对涉及批次的检验结论和放行凭据，记录仍待确认的批次与文件。\n{% endif %}{% if 'equipment' in selected %}- 设备负责人抽查事件记录的时间、设备编号和维护凭据，列出需要现场复核的事件。\n{% endif %}{% if 'reporting' in selected %}- 班组负责人核对人员日报的日期、来源文件和工单编号，记录需要补充的信息。\n{% endif %}\n{ProductionData:WeeklyFetch@report_sources}",
+                        "outputs": {
+                            "result": {
+                                "type": "string",
+                                "value": ""
+                            }
+                        }
+                    }
+                }
+            },
+            "StringTransform:FinalReport": {
+                "upstream": [
+                    "Agent:ReportRevision"
+                ],
+                "downstream": [
+                    "Agent:FinalReview"
+                ],
+                "obj": {
+                    "component_name": "StringTransform",
+                    "params": {
+                        "method": "merge",
+                        "delimiters": [
+                            ","
+                        ],
+                        "script": "{ProductionData:WeeklyFetch@report_evidence}\n\n## 五、下周行动\n{% set selected = ({Agent:ReportRevision@structured.actions}|default('', true)).split(',') %}{% if not (('orders' in selected) or ('quality' in selected) or ('equipment' in selected) or ('reporting' in selected)) %}{% set selected = ['orders','quality'] %}{% endif %}\n{% if 'orders' in selected %}- 生产计划负责人核对日报中的工单、批次和 MES 工序登记日期，形成逐项差异清单。\n{% endif %}{% if 'quality' in selected %}- 质量负责人核对涉及批次的检验结论和放行凭据，记录仍待确认的批次与文件。\n{% endif %}{% if 'equipment' in selected %}- 设备负责人抽查事件记录的时间、设备编号和维护凭据，列出需要现场复核的事件。\n{% endif %}{% if 'reporting' in selected %}- 班组负责人核对人员日报的日期、来源文件和工单编号，记录需要补充的信息。\n{% endif %}\n{ProductionData:WeeklyFetch@report_sources}",
+                        "outputs": {
+                            "result": {
+                                "type": "string",
+                                "value": ""
+                            }
+                        }
+                    }
+                }
             }
         },
         "globals": {
@@ -436,16 +742,6 @@
                     "source": "ProductionData:WeeklyFetch",
                     "sourceHandle": "start",
                     "target": "Agent:WeeklySynthesizer",
-                    "targetHandle": "end"
-                },
-                {
-                    "data": {
-                        "isHovered": false
-                    },
-                    "id": "e-agent-dw",
-                    "source": "Agent:WeeklySynthesizer",
-                    "sourceHandle": "start",
-                    "target": "DatasetWrite:WeeklyPublish",
                     "targetHandle": "end"
                 },
                 {
@@ -507,6 +803,66 @@
                     "sourceHandle": "tool",
                     "target": "Tool:ContinuityRetrieval",
                     "targetHandle": "end"
+                },
+                {
+                    "id": "Agent:WeeklySynthesizer-StringTransform:DraftReport",
+                    "source": "Agent:WeeklySynthesizer",
+                    "sourceHandle": "start",
+                    "target": "StringTransform:DraftReport",
+                    "targetHandle": "end",
+                    "data": {
+                        "isHovered": false
+                    }
+                },
+                {
+                    "id": "e-review-revision",
+                    "source": "Agent:ReportReview",
+                    "sourceHandle": "start",
+                    "target": "Agent:ReportRevision",
+                    "targetHandle": "end",
+                    "data": {
+                        "isHovered": false
+                    }
+                },
+                {
+                    "id": "Agent:ReportRevision-StringTransform:FinalReport",
+                    "source": "Agent:ReportRevision",
+                    "sourceHandle": "start",
+                    "target": "StringTransform:FinalReport",
+                    "targetHandle": "end",
+                    "data": {
+                        "isHovered": false
+                    }
+                },
+                {
+                    "id": "Agent:FinalReview-DatasetWrite:WeeklyPublish",
+                    "source": "Agent:FinalReview",
+                    "sourceHandle": "start",
+                    "target": "DatasetWrite:WeeklyPublish",
+                    "targetHandle": "end",
+                    "data": {
+                        "isHovered": false
+                    }
+                },
+                {
+                    "id": "StringTransform:DraftReport-Agent:ReportReview",
+                    "source": "StringTransform:DraftReport",
+                    "sourceHandle": "start",
+                    "target": "Agent:ReportReview",
+                    "targetHandle": "end",
+                    "data": {
+                        "isHovered": false
+                    }
+                },
+                {
+                    "id": "StringTransform:FinalReport-Agent:FinalReview",
+                    "source": "StringTransform:FinalReport",
+                    "sourceHandle": "start",
+                    "target": "Agent:FinalReview",
+                    "targetHandle": "end",
+                    "data": {
+                        "isHovered": false
+                    }
                 }
             ],
             "nodes": [
@@ -514,7 +870,7 @@
                     "data": {
                         "form": {
                             "mode": "task",
-                            "prologue": "绑定日报、数据库镜像的 Seafile 数据源和周报资料库后运行或定时。例如：生成本周周报",
+                            "prologue": "配置日报资料库、应交人员和应交星期，选择生产数据源并绑定周报发布位置。可请求生成上周、本周或指定 ISO 周的生产经营周报。",
                             "inputs": {},
                             "enablePrologue": true
                         },
@@ -541,11 +897,11 @@
                         "form": {
                             "connector_id": "",
                             "path": "/日报",
-                            "filename_regex": "(?:(?P<author>[^/\\\\]+)-)?(?P<date>\\\\d{4}[-./]\\\\d{1,2}[-./]\\\\d{1,2}).*\\\\.(md|docx|txt)$",
-                            "week_mode": "this_week",
+                            "filename_regex": "(?:(?P<author>[^/\\\\]+)-)?(?P<date>\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}).*\\.(md|markdown|docx|txt)$",
+                            "week_mode": "last_complete_week",
                             "timezone": "Asia/Shanghai",
                             "expected_authors": [],
-                            "require_complete": false,
+                            "require_complete": true,
                             "default_repo_id": "",
                             "action": "search",
                             "outputs": {
@@ -557,7 +913,14 @@
                                     "type": "string",
                                     "value": ""
                                 }
-                            }
+                            },
+                            "expected_weekdays": [
+                                1,
+                                2,
+                                3,
+                                4,
+                                5
+                            ]
                         },
                         "label": "Seafile",
                         "name": "DailyFetch"
@@ -596,8 +959,21 @@
                                 "formalized_content": {
                                     "type": "string",
                                     "value": ""
+                                },
+                                "report_evidence": {
+                                    "type": "string",
+                                    "value": ""
+                                },
+                                "report_sources": {
+                                    "type": "string",
+                                    "value": ""
                                 }
-                            }
+                            },
+                            "source_type": "postgresql",
+                            "postgres_schema": "public",
+                            "postgres_batch_size": 2000,
+                            "query_timeout": 120,
+                            "daily_data": "{Seafile:DailyFetch@json}"
                         },
                         "label": "ProductionData",
                         "name": "WeeklyFetch"
@@ -629,16 +1005,33 @@
                             "frequencyPenaltyEnabled": false,
                             "frequency_penalty": 0.7,
                             "llm_id": "",
-                            "maxTokensEnabled": false,
-                            "max_retries": 3,
-                            "max_rounds": 4,
-                            "max_tokens": 4096,
+                            "maxTokensEnabled": true,
+                            "max_retries": 1,
+                            "max_rounds": 8,
+                            "max_tokens": 1600,
                             "mcp": [],
                             "message_history_window_size": 12,
                             "outputs": {
-                                "content": {
-                                    "type": "string",
-                                    "value": ""
+                                "structured": {
+                                    "type": "object",
+                                    "properties": {
+                                        "actions": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "orders",
+                                                    "quality",
+                                                    "equipment",
+                                                    "reporting"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "required": [
+                                        "actions"
+                                    ],
+                                    "value": {}
                                 }
                             },
                             "presencePenaltyEnabled": false,
@@ -646,18 +1039,239 @@
                             "prompts": [
                                 {
                                     "role": "user",
-                                    "content": "用户请求：{sys.query}\\n\\n本周标识：{Seafile:DailyFetch@json.week_id}\\n覆盖状态：{Seafile:DailyFetch@json.coverage_status}\\n缺交：{Seafile:DailyFetch@json.missing_authors}\\n\\n日报原文：\\n{Seafile:DailyFetch@formalized_content}\\n\\n生产数据库摘要：\\n{ProductionData:WeeklyFetch@formalized_content}"
+                                    "content": "任务用途 {sys.query}\n\n<可读日报>\n{Seafile:DailyFetch@formalized_content}\n</可读日报>\n\n<同周MES>\n{ProductionData:WeeklyFetch@formalized_content}\n</同周MES>"
                                 }
                             ],
-                            "sys_prompt": "你是周报主编。只根据 Seafile 拉到的日报和生产数据库摘要写中文周报，不要编造未出现的事实。数据库统计应参与本周摘要、指标与交付物、风险判断，并明确区分日报陈述和数据库事实。\\n\\n先调用 ThemeAnalyst、RiskAnalyst、MetricsAnalyst 三个子智能体，再调用 ContinuityAnalyst 对照上周周报（如有）。然后输出一份完整 Markdown 周报，结构必须是：\\n## 1. 本周摘要\\n## 2. 覆盖与缺交\\n## 3. 按人进展\\n## 4. 跨团队主题与计划对照\\n## 5. 生产数据\\n## 6. 风险、阻塞与依赖\\n## 7. 指标与交付物\\n## 8. 与上周对照\\n## 9. 下周关注\\n## 附录. 源文件清单\\n\\n缺日报时在第 2 节写明；数据库为空或读取失败时也要明确说明。",
+                            "sys_prompt": "你是周报主编。根据输入证据选择两到三项下周核查行动，只输出 JSON，格式为 {\"actions\":[\"orders\",\"quality\"]}。actions 只能使用以下代码，禁止输出自编行动、人数、产量或状态。\norders — 生产计划负责人核对日报中的工单、批次和 MES 工序登记日期，形成逐项差异清单。\nquality — 质量负责人核对涉及批次的检验结论和放行凭据，记录仍待确认的批次与文件。\nequipment — 设备负责人抽查事件记录的时间、设备编号和维护凭据，列出需要现场复核的事件。\nreporting — 班组负责人核对人员日报的日期、来源文件和工单编号，记录需要补充的信息。",
                             "temperature": 0.2,
                             "temperatureEnabled": true,
-                            "tools": [],
+                            "tools": [
+                                {
+                                    "component_name": "Agent",
+                                    "id": "Agent:ThemeAnalyst",
+                                    "name": "ThemeAnalyst",
+                                    "params": {
+                                        "delay_after_error": 1,
+                                        "description": "归纳跨人主题、进展与计划对照。",
+                                        "exception_comment": "",
+                                        "exception_default_value": "",
+                                        "exception_goto": [],
+                                        "exception_method": null,
+                                        "frequencyPenaltyEnabled": false,
+                                        "frequency_penalty": 0.7,
+                                        "llm_id": "",
+                                        "maxTokensEnabled": true,
+                                        "max_retries": 3,
+                                        "max_rounds": 1,
+                                        "max_tokens": 1400,
+                                        "mcp": [],
+                                        "message_history_window_size": 12,
+                                        "outputs": {
+                                            "content": {
+                                                "type": "string",
+                                                "value": ""
+                                            }
+                                        },
+                                        "presencePenaltyEnabled": false,
+                                        "presence_penalty": 0.4,
+                                        "prompts": [
+                                            {
+                                                "role": "user",
+                                                "content": "根据日报和生产数据库摘要归纳本周主题与计划对照。\n{Seafile:DailyFetch@formalized_content}\n\n{ProductionData:WeeklyFetch@formalized_content}"
+                                            }
+                                        ],
+                                        "sys_prompt": "你是生产经营分析员。依据日报与MES统计，用业务语言归纳3至4点：生产安排与工序执行的节奏、集中日期、对交付的潜在影响和核查建议。记录不能当产量，不凭不同业务记录的比例推算达成率；没有原因证据不下因果结论。人员进展仅来自真实日报，模拟内容单列。不要逐表复述，不写表名或字段名。每点给出事实、含义、建议，400字内。",
+                                        "temperature": 0.2,
+                                        "temperatureEnabled": true,
+                                        "tools": [],
+                                        "topPEnabled": false,
+                                        "top_p": 0.3,
+                                        "user_prompt": "",
+                                        "visual_files_var": "",
+                                        "cite": true,
+                                        "require_full_prompt": true
+                                    }
+                                },
+                                {
+                                    "component_name": "Agent",
+                                    "id": "Agent:RiskAnalyst",
+                                    "name": "RiskAnalyst",
+                                    "params": {
+                                        "delay_after_error": 1,
+                                        "description": "提取风险、阻塞和依赖。",
+                                        "exception_comment": "",
+                                        "exception_default_value": "",
+                                        "exception_goto": [],
+                                        "exception_method": null,
+                                        "frequencyPenaltyEnabled": false,
+                                        "frequency_penalty": 0.7,
+                                        "llm_id": "",
+                                        "maxTokensEnabled": true,
+                                        "max_retries": 3,
+                                        "max_rounds": 1,
+                                        "max_tokens": 1400,
+                                        "mcp": [],
+                                        "message_history_window_size": 12,
+                                        "outputs": {
+                                            "content": {
+                                                "type": "string",
+                                                "value": ""
+                                            }
+                                        },
+                                        "presencePenaltyEnabled": false,
+                                        "presence_penalty": 0.4,
+                                        "prompts": [
+                                            {
+                                                "role": "user",
+                                                "content": "从日报和生产数据库摘要提取风险、阻塞、依赖。\n{Seafile:DailyFetch@formalized_content}\n\n{ProductionData:WeeklyFetch@formalized_content}"
+                                            }
+                                        ],
+                                        "sys_prompt": "你是生产风险分析员。只列有证据支持的交付、质量、设备风险和决策盲区，每项写业务影响、建议牵头岗位、可检查的关闭条件。缺少检验结论不等于产品不合格；事件条数不证明在线率或故障；模拟恢复不等于真实闭环。推测和建议明确标记。用业务语言，不写表名、字段名或状态码，400字内。",
+                                        "temperature": 0.2,
+                                        "temperatureEnabled": true,
+                                        "tools": [],
+                                        "topPEnabled": false,
+                                        "top_p": 0.3,
+                                        "user_prompt": "",
+                                        "visual_files_var": "",
+                                        "cite": true,
+                                        "require_full_prompt": true
+                                    }
+                                },
+                                {
+                                    "component_name": "Agent",
+                                    "id": "Agent:MetricsAnalyst",
+                                    "name": "MetricsAnalyst",
+                                    "params": {
+                                        "delay_after_error": 1,
+                                        "description": "提取指标与交付物。",
+                                        "exception_comment": "",
+                                        "exception_default_value": "",
+                                        "exception_goto": [],
+                                        "exception_method": null,
+                                        "frequencyPenaltyEnabled": false,
+                                        "frequency_penalty": 0.7,
+                                        "llm_id": "",
+                                        "maxTokensEnabled": true,
+                                        "max_retries": 3,
+                                        "max_rounds": 1,
+                                        "max_tokens": 1400,
+                                        "mcp": [],
+                                        "message_history_window_size": 12,
+                                        "outputs": {
+                                            "content": {
+                                                "type": "string",
+                                                "value": ""
+                                            }
+                                        },
+                                        "presencePenaltyEnabled": false,
+                                        "presence_penalty": 0.4,
+                                        "prompts": [
+                                            {
+                                                "role": "user",
+                                                "content": "从日报和生产数据库摘要提取指标与交付物。\n{Seafile:DailyFetch@formalized_content}\n\n{ProductionData:WeeklyFetch@formalized_content}"
+                                            }
+                                        ],
+                                        "sys_prompt": "你是经营指标分析员。核对关键数量的业务含义、时间口径和可比较性，优先给出同一指标的日峰值、占比、变化及清楚的中文解释。记录数不等于产品数量，不同业务记录不可相除为达成率；未验证状态码不映射业务状态。缺少有效结果或分母不算合格率或OEE。不要输出跨表记录总数，不写表名或字段名。无有效经营指标时说明哪些决策暂时无法支持，400字内。",
+                                        "temperature": 0.2,
+                                        "temperatureEnabled": true,
+                                        "tools": [],
+                                        "topPEnabled": false,
+                                        "top_p": 0.3,
+                                        "user_prompt": "",
+                                        "visual_files_var": "",
+                                        "cite": true,
+                                        "require_full_prompt": true
+                                    }
+                                },
+                                {
+                                    "component_name": "Agent",
+                                    "id": "Agent:ContinuityAnalyst",
+                                    "name": "ContinuityAnalyst",
+                                    "params": {
+                                        "delay_after_error": 1,
+                                        "description": "对照上周周报看延续与变化。",
+                                        "exception_comment": "",
+                                        "exception_default_value": "",
+                                        "exception_goto": [],
+                                        "exception_method": null,
+                                        "frequencyPenaltyEnabled": false,
+                                        "frequency_penalty": 0.7,
+                                        "llm_id": "",
+                                        "maxTokensEnabled": true,
+                                        "max_retries": 3,
+                                        "max_rounds": 2,
+                                        "max_tokens": 1400,
+                                        "mcp": [],
+                                        "message_history_window_size": 12,
+                                        "outputs": {
+                                            "content": {
+                                                "type": "string",
+                                                "value": ""
+                                            }
+                                        },
+                                        "presencePenaltyEnabled": false,
+                                        "presence_penalty": 0.4,
+                                        "prompts": [
+                                            {
+                                                "role": "user",
+                                                "content": "对照上周周报（week_id={Seafile:DailyFetch@json.previous_week_id}）与本周日报，写延续、变化、未闭环事项。"
+                                            }
+                                        ],
+                                        "sys_prompt": "你是周报对照分析员。先实际使用Retrieval按指定上一周week_id检索，只接受确切上一周且口径可比的资料。找不到时写“暂无可比的上周基线”，不能称首周或断言历史不存在。不要用本周或其他周充当上周，不编造环比。若有资料，用业务语言解释延续、变化、未闭环事项，模拟材料不得当作真实成果。300字内。",
+                                        "temperature": 0.2,
+                                        "temperatureEnabled": true,
+                                        "tools": [
+                                            {
+                                                "component_name": "Retrieval",
+                                                "name": "Retrieval",
+                                                "params": {
+                                                    "cross_languages": [],
+                                                    "description": "Search last week weekly report.",
+                                                    "empty_response": "",
+                                                    "kb_ids": [],
+                                                    "keywords_similarity_weight": 0.7,
+                                                    "outputs": {
+                                                        "formalized_content": {
+                                                            "type": "string",
+                                                            "value": ""
+                                                        }
+                                                    },
+                                                    "rerank_id": "",
+                                                    "similarity_threshold": 0.1,
+                                                    "top_k": 1024,
+                                                    "top_n": 6,
+                                                    "use_kg": false,
+                                                    "query": "生产经营周报 下周行动 未闭环事项",
+                                                    "meta_data_filter": {
+                                                        "method": "manual",
+                                                        "manual": [
+                                                            {
+                                                                "key": "week_id",
+                                                                "op": "=",
+                                                                "value": "{Seafile:DailyFetch@json.previous_week_id}"
+                                                            }
+                                                        ]
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "topPEnabled": false,
+                                        "top_p": 0.3,
+                                        "user_prompt": "",
+                                        "visual_files_var": "",
+                                        "cite": true,
+                                        "require_full_prompt": true
+                                    }
+                                }
+                            ],
                             "topPEnabled": false,
                             "top_p": 0.3,
                             "user_prompt": "",
                             "visual_files_var": "",
-                            "cite": true
+                            "cite": true,
+                            "require_full_prompt": true,
+                            "json_mode": true
                         },
                         "label": "Agent",
                         "name": "WeeklySynthesizer"
@@ -683,9 +1297,9 @@
                             "dataset_ids": [],
                             "publish_policy": "auto",
                             "language": "zh",
-                            "content": "{Agent:WeeklySynthesizer@content}",
+                            "content": "{StringTransform:FinalReport@result}",
                             "week_id": "{Seafile:DailyFetch@json.week_id}",
-                            "output_format": "md",
+                            "output_format": "pdf",
                             "seafile_connector_id": "",
                             "seafile_repo_id": "周报",
                             "seafile_path": "/",
@@ -698,7 +1312,10 @@
                                     "type": "string",
                                     "value": ""
                                 }
-                            }
+                            },
+                            "production_data": "{ProductionData:WeeklyFetch@json}",
+                            "daily_data": "{Seafile:DailyFetch@json}",
+                            "final_review": "{Agent:FinalReview@structured}"
                         },
                         "label": "DatasetWrite",
                         "name": "WeeklyPublish"
@@ -710,7 +1327,7 @@
                         "width": 200
                     },
                     "position": {
-                        "x": 920,
+                        "x": 1735,
                         "y": 220
                     },
                     "selected": false,
@@ -722,7 +1339,7 @@
                     "data": {
                         "form": {
                             "content": [
-                                "周报已生成。\\n\\n{DatasetWrite:WeeklyPublish@formalized_content}\\n\\n---\\n\\n{Agent:WeeklySynthesizer@content}"
+                                "周报已生成。\n\n{DatasetWrite:WeeklyPublish@formalized_content}\n\n---\n\n{StringTransform:FinalReport@result}"
                             ]
                         },
                         "label": "Message",
@@ -735,7 +1352,7 @@
                         "width": 200
                     },
                     "position": {
-                        "x": 1200,
+                        "x": 2015,
                         "y": 220
                     },
                     "selected": false,
@@ -755,10 +1372,10 @@
                             "frequencyPenaltyEnabled": false,
                             "frequency_penalty": 0.7,
                             "llm_id": "",
-                            "maxTokensEnabled": false,
+                            "maxTokensEnabled": true,
                             "max_retries": 3,
                             "max_rounds": 1,
-                            "max_tokens": 256,
+                            "max_tokens": 1400,
                             "mcp": [],
                             "message_history_window_size": 12,
                             "outputs": {
@@ -772,10 +1389,10 @@
                             "prompts": [
                                 {
                                     "role": "user",
-                                    "content": "根据日报和生产数据库摘要归纳本周主题与计划对照。\\n{Seafile:DailyFetch@formalized_content}\\n\\n{ProductionData:WeeklyFetch@formalized_content}"
+                                    "content": "根据日报和生产数据库摘要归纳本周主题与计划对照。\n{Seafile:DailyFetch@formalized_content}\n\n{ProductionData:WeeklyFetch@formalized_content}"
                                 }
                             ],
-                            "sys_prompt": "你是主题分析员。只依据日报和生产数据库摘要列出 3-6 个主题；人员归属只从日报提取。不要写周报全文。",
+                            "sys_prompt": "你是生产经营分析员。依据日报与MES统计，用业务语言归纳3至4点：生产安排与工序执行的节奏、集中日期、对交付的潜在影响和核查建议。记录不能当产量，不凭不同业务记录的比例推算达成率；没有原因证据不下因果结论。人员进展仅来自真实日报，模拟内容单列。不要逐表复述，不写表名或字段名。每点给出事实、含义、建议，400字内。",
                             "temperature": 0.2,
                             "temperatureEnabled": true,
                             "tools": [],
@@ -783,7 +1400,8 @@
                             "top_p": 0.3,
                             "user_prompt": "",
                             "visual_files_var": "",
-                            "cite": true
+                            "cite": true,
+                            "require_full_prompt": true
                         },
                         "label": "Agent",
                         "name": "ThemeAnalyst"
@@ -815,10 +1433,10 @@
                             "frequencyPenaltyEnabled": false,
                             "frequency_penalty": 0.7,
                             "llm_id": "",
-                            "maxTokensEnabled": false,
+                            "maxTokensEnabled": true,
                             "max_retries": 3,
                             "max_rounds": 1,
-                            "max_tokens": 256,
+                            "max_tokens": 1400,
                             "mcp": [],
                             "message_history_window_size": 12,
                             "outputs": {
@@ -832,10 +1450,10 @@
                             "prompts": [
                                 {
                                     "role": "user",
-                                    "content": "从日报和生产数据库摘要提取风险、阻塞、依赖。\\n{Seafile:DailyFetch@formalized_content}\\n\\n{ProductionData:WeeklyFetch@formalized_content}"
+                                    "content": "从日报和生产数据库摘要提取风险、阻塞、依赖。\n{Seafile:DailyFetch@formalized_content}\n\n{ProductionData:WeeklyFetch@formalized_content}"
                                 }
                             ],
-                            "sys_prompt": "你是风险分析员。列出风险/阻塞/依赖，没有就写「未见明确风险」。不要编造。",
+                            "sys_prompt": "你是生产风险分析员。只列有证据支持的交付、质量、设备风险和决策盲区，每项写业务影响、建议牵头岗位、可检查的关闭条件。缺少检验结论不等于产品不合格；事件条数不证明在线率或故障；模拟恢复不等于真实闭环。推测和建议明确标记。用业务语言，不写表名、字段名或状态码，400字内。",
                             "temperature": 0.2,
                             "temperatureEnabled": true,
                             "tools": [],
@@ -843,7 +1461,8 @@
                             "top_p": 0.3,
                             "user_prompt": "",
                             "visual_files_var": "",
-                            "cite": true
+                            "cite": true,
+                            "require_full_prompt": true
                         },
                         "label": "Agent",
                         "name": "RiskAnalyst"
@@ -875,10 +1494,10 @@
                             "frequencyPenaltyEnabled": false,
                             "frequency_penalty": 0.7,
                             "llm_id": "",
-                            "maxTokensEnabled": false,
+                            "maxTokensEnabled": true,
                             "max_retries": 3,
                             "max_rounds": 1,
-                            "max_tokens": 256,
+                            "max_tokens": 1400,
                             "mcp": [],
                             "message_history_window_size": 12,
                             "outputs": {
@@ -892,10 +1511,10 @@
                             "prompts": [
                                 {
                                     "role": "user",
-                                    "content": "从日报和生产数据库摘要提取指标与交付物。\\n{Seafile:DailyFetch@formalized_content}\\n\\n{ProductionData:WeeklyFetch@formalized_content}"
+                                    "content": "从日报和生产数据库摘要提取指标与交付物。\n{Seafile:DailyFetch@formalized_content}\n\n{ProductionData:WeeklyFetch@formalized_content}"
                                 }
                             ],
-                            "sys_prompt": "你是指标分析员。只摘录日报或生产数据库摘要里出现的数字、里程碑、交付物，并标明来源。没有就写「未见量化指标」。",
+                            "sys_prompt": "你是经营指标分析员。核对关键数量的业务含义、时间口径和可比较性，优先给出同一指标的日峰值、占比、变化及清楚的中文解释。记录数不等于产品数量，不同业务记录不可相除为达成率；未验证状态码不映射业务状态。缺少有效结果或分母不算合格率或OEE。不要输出跨表记录总数，不写表名或字段名。无有效经营指标时说明哪些决策暂时无法支持，400字内。",
                             "temperature": 0.2,
                             "temperatureEnabled": true,
                             "tools": [],
@@ -903,7 +1522,8 @@
                             "top_p": 0.3,
                             "user_prompt": "",
                             "visual_files_var": "",
-                            "cite": true
+                            "cite": true,
+                            "require_full_prompt": true
                         },
                         "label": "Agent",
                         "name": "MetricsAnalyst"
@@ -935,10 +1555,10 @@
                             "frequencyPenaltyEnabled": false,
                             "frequency_penalty": 0.7,
                             "llm_id": "",
-                            "maxTokensEnabled": false,
+                            "maxTokensEnabled": true,
                             "max_retries": 3,
                             "max_rounds": 2,
-                            "max_tokens": 256,
+                            "max_tokens": 1400,
                             "mcp": [],
                             "message_history_window_size": 12,
                             "outputs": {
@@ -955,7 +1575,7 @@
                                     "content": "对照上周周报（week_id={Seafile:DailyFetch@json.previous_week_id}）与本周日报，写延续、变化、未闭环事项。"
                                 }
                             ],
-                            "sys_prompt": "你是对照分析员。先用 Retrieval 按上周 week_id 检索周报资料库。没有上周周报就说明是首周。",
+                            "sys_prompt": "你是周报对照分析员。先实际使用Retrieval按指定上一周week_id检索，只接受确切上一周且口径可比的资料。找不到时写“暂无可比的上周基线”，不能称首周或断言历史不存在。不要用本周或其他周充当上周，不编造环比。若有资料，用业务语言解释延续、变化、未闭环事项，模拟材料不得当作真实成果。300字内。",
                             "temperature": 0.2,
                             "temperatureEnabled": true,
                             "tools": [
@@ -979,7 +1599,17 @@
                                         "top_k": 1024,
                                         "top_n": 6,
                                         "use_kg": false,
-                                        "query": "week_id:{Seafile:DailyFetch@json.previous_week_id} 周报"
+                                        "query": "生产经营周报 下周行动 未闭环事项",
+                                        "meta_data_filter": {
+                                            "method": "manual",
+                                            "manual": [
+                                                {
+                                                    "key": "week_id",
+                                                    "op": "=",
+                                                    "value": "{Seafile:DailyFetch@json.previous_week_id}"
+                                                }
+                                            ]
+                                        }
                                     }
                                 }
                             ],
@@ -987,7 +1617,8 @@
                             "top_p": 0.3,
                             "user_prompt": "",
                             "visual_files_var": "",
-                            "cite": true
+                            "cite": true,
+                            "require_full_prompt": true
                         },
                         "label": "Agent",
                         "name": "ContinuityAnalyst"
@@ -1010,8 +1641,33 @@
                 {
                     "data": {
                         "form": {
+                            "cross_languages": [],
                             "description": "Search last week weekly report.",
-                            "user_prompt": ""
+                            "empty_response": "",
+                            "kb_ids": [],
+                            "keywords_similarity_weight": 0.7,
+                            "outputs": {
+                                "formalized_content": {
+                                    "type": "string",
+                                    "value": ""
+                                }
+                            },
+                            "rerank_id": "",
+                            "similarity_threshold": 0.1,
+                            "top_k": 1024,
+                            "top_n": 6,
+                            "use_kg": false,
+                            "query": "生产经营周报 下周行动 未闭环事项",
+                            "meta_data_filter": {
+                                "method": "manual",
+                                "manual": [
+                                    {
+                                        "key": "week_id",
+                                        "op": "=",
+                                        "value": "{Seafile:DailyFetch@json.previous_week_id}"
+                                    }
+                                ]
+                            }
                         },
                         "label": "Tool",
                         "name": "Retrieval"
@@ -1030,6 +1686,301 @@
                     "sourcePosition": "right",
                     "targetPosition": "left",
                     "type": "toolNode"
+                },
+                {
+                    "data": {
+                        "name": "报告审校与修订",
+                        "label": "Agent",
+                        "form": {
+                            "delay_after_error": 1,
+                            "description": "检查业务可读性、事实与口径；合格原样通过，不合格只修订一版后交付PDF发布节点。",
+                            "exception_comment": "",
+                            "exception_default_value": "",
+                            "exception_goto": [],
+                            "exception_method": null,
+                            "frequencyPenaltyEnabled": false,
+                            "frequency_penalty": 0.7,
+                            "llm_id": "",
+                            "maxTokensEnabled": true,
+                            "max_retries": 1,
+                            "max_rounds": 1,
+                            "max_tokens": 2200,
+                            "mcp": [],
+                            "message_history_window_size": 12,
+                            "outputs": {
+                                "structured": {
+                                    "type": "object",
+                                    "properties": {
+                                        "passed_initial": {
+                                            "type": "boolean"
+                                        },
+                                        "issues": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            },
+                                            "maxItems": 8
+                                        }
+                                    },
+                                    "required": [
+                                        "passed_initial",
+                                        "issues"
+                                    ],
+                                    "additionalProperties": false,
+                                    "value": {}
+                                }
+                            },
+                            "presencePenaltyEnabled": false,
+                            "presence_penalty": 0.4,
+                            "prompts": [
+                                {
+                                    "role": "user",
+                                    "content": "<初稿>\n{StringTransform:DraftReport@result}\n</初稿>\n\n任务用途 {sys.query}\n\n<可读日报>\n{Seafile:DailyFetch@formalized_content}\n</可读日报>\n\n<同周MES>\n{ProductionData:WeeklyFetch@formalized_content}\n</同周MES>\n实际配置的应交人员日期组合数：{Seafile:DailyFetch@json.expected_count}。"
+                                }
+                            ],
+                            "sys_prompt": "你是独立审校员，以日报和 MES 为证据核对周报。检查真实 ISO 周、人员和日期表、编号匹配、资料来源以及建议。只报告正文与事实明显矛盾、遗漏人员日期、建议陈述未经取证的原因或要求跳过质量审批。建议核对凭据、任务和日期有效。源数据本身的未知状态和空值无需报为错误，完整表格由程序复核。只输出 JSON。没有问题时 issues 为 [] 且通过；有问题时不通过。 结构为 {\"passed_initial\":true,\"issues\":[]}。 应交日期和人员覆盖已按流程的实际名单及星期设置核验，不要求每位人员提交 ISO 周的七天日报。当前应交组合数以输入为准。报告已如实说明检验结论未知、记录有局限时，这属于披露，不是审校问题。",
+                            "temperature": 0.2,
+                            "temperatureEnabled": true,
+                            "tools": [],
+                            "topPEnabled": false,
+                            "top_p": 0.3,
+                            "user_prompt": "",
+                            "visual_files_var": "",
+                            "cite": false,
+                            "require_full_prompt": true,
+                            "json_mode": true
+                        }
+                    },
+                    "dragging": false,
+                    "id": "Agent:ReportReview",
+                    "measured": {
+                        "height": 80,
+                        "width": 200
+                    },
+                    "position": {
+                        "x": 920,
+                        "y": 220
+                    },
+                    "selected": false,
+                    "sourcePosition": "right",
+                    "targetPosition": "left",
+                    "type": "agentNode"
+                },
+                {
+                    "data": {
+                        "label": "Agent",
+                        "name": "按审校结果定稿",
+                        "form": {
+                            "delay_after_error": 1,
+                            "description": "根据审校结果定稿：合格原样返回，不合格只重新撰写一版。",
+                            "exception_comment": "",
+                            "exception_default_value": "",
+                            "exception_goto": [],
+                            "exception_method": null,
+                            "frequencyPenaltyEnabled": false,
+                            "frequency_penalty": 0.7,
+                            "llm_id": "",
+                            "maxTokensEnabled": true,
+                            "max_retries": 1,
+                            "max_rounds": 1,
+                            "max_tokens": 1600,
+                            "mcp": [],
+                            "message_history_window_size": 12,
+                            "outputs": {
+                                "structured": {
+                                    "type": "object",
+                                    "properties": {
+                                        "actions": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "orders",
+                                                    "quality",
+                                                    "equipment",
+                                                    "reporting"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "required": [
+                                        "actions"
+                                    ],
+                                    "value": {}
+                                }
+                            },
+                            "presencePenaltyEnabled": false,
+                            "presence_penalty": 0.4,
+                            "prompts": [
+                                {
+                                    "role": "user",
+                                    "content": "<初稿>\n{StringTransform:DraftReport@result}\n</初稿>\n\n审校意见：{Agent:ReportReview@structured}\n\n任务用途 {sys.query}\n\n<可读日报>\n{Seafile:DailyFetch@formalized_content}\n</可读日报>\n\n<同周MES>\n{ProductionData:WeeklyFetch@formalized_content}\n</同周MES>"
+                                }
+                            ],
+                            "sys_prompt": "根据输入证据选择两到三项下周核查行动，只输出 JSON，格式为 {\"actions\":[\"orders\",\"quality\"]}。actions 只能使用以下代码，禁止输出自编行动、人数、产量或状态。\norders — 生产计划负责人核对日报中的工单、批次和 MES 工序登记日期，形成逐项差异清单。\nquality — 质量负责人核对涉及批次的检验结论和放行凭据，记录仍待确认的批次与文件。\nequipment — 设备负责人抽查事件记录的时间、设备编号和维护凭据，列出需要现场复核的事件。\nreporting — 班组负责人核对人员日报的日期、来源文件和工单编号，记录需要补充的信息。\n初稿建议如需修改，根据审校意见重新选择代码。",
+                            "temperature": 0.2,
+                            "temperatureEnabled": true,
+                            "tools": [],
+                            "topPEnabled": false,
+                            "top_p": 0.3,
+                            "user_prompt": "",
+                            "visual_files_var": "",
+                            "cite": false,
+                            "require_full_prompt": true,
+                            "json_mode": true
+                        }
+                    },
+                    "dragging": false,
+                    "id": "Agent:ReportRevision",
+                    "measured": {
+                        "height": 80,
+                        "width": 200
+                    },
+                    "position": {
+                        "x": 1200,
+                        "y": 220
+                    },
+                    "selected": false,
+                    "sourcePosition": "right",
+                    "targetPosition": "left",
+                    "type": "agentNode"
+                },
+                {
+                    "data": {
+                        "name": "终稿复核（未通过停止发布）",
+                        "label": "Agent",
+                        "form": {
+                            "delay_after_error": 1,
+                            "description": "核对终稿中逐人逐日的日报汇总、同周生产统计及对照依据。",
+                            "exception_comment": "",
+                            "exception_default_value": "",
+                            "exception_goto": [],
+                            "exception_method": null,
+                            "frequencyPenaltyEnabled": false,
+                            "frequency_penalty": 0.7,
+                            "llm_id": "",
+                            "maxTokensEnabled": true,
+                            "max_retries": 1,
+                            "max_rounds": 1,
+                            "max_tokens": 2200,
+                            "mcp": [],
+                            "message_history_window_size": 12,
+                            "outputs": {
+                                "structured": {
+                                    "type": "object",
+                                    "properties": {
+                                        "passed": {
+                                            "type": "boolean"
+                                        }
+                                    },
+                                    "required": [
+                                        "passed"
+                                    ],
+                                    "additionalProperties": false,
+                                    "value": {}
+                                }
+                            },
+                            "presencePenaltyEnabled": false,
+                            "presence_penalty": 0.4,
+                            "prompts": [
+                                {
+                                    "role": "user",
+                                    "content": "<终稿>\n{StringTransform:FinalReport@result}\n</终稿>\n\n任务用途 {sys.query}\n\n<可读日报>\n{Seafile:DailyFetch@formalized_content}\n</可读日报>\n\n<同周MES>\n{ProductionData:WeeklyFetch@formalized_content}\n</同周MES>\n实际配置的应交人员日期组合数：{Seafile:DailyFetch@json.expected_count}。"
+                                }
+                            ],
+                            "sys_prompt": "根据本周日报和 MES 证据裁定终稿。只返回 {\"passed\":true} 或 {\"passed\":false}，不要返回意见或备注。仅当终稿有事实矛盾、人员日期不符合已配置的覆盖数、来源错误或建议绕过审核时判不通过。当前日历按配置的人员和应交日计算，禁止额外要求 ISO 周七天日报。披露资料为模拟、质量结论未知或暂不能判断放行均符合要求。",
+                            "temperature": 0.2,
+                            "temperatureEnabled": true,
+                            "tools": [],
+                            "topPEnabled": false,
+                            "top_p": 0.3,
+                            "user_prompt": "",
+                            "visual_files_var": "",
+                            "cite": false,
+                            "require_full_prompt": true,
+                            "json_mode": true
+                        }
+                    },
+                    "dragging": false,
+                    "id": "Agent:FinalReview",
+                    "measured": {
+                        "height": 80,
+                        "width": 200
+                    },
+                    "position": {
+                        "x": 1450,
+                        "y": 220
+                    },
+                    "selected": false,
+                    "sourcePosition": "right",
+                    "targetPosition": "left",
+                    "type": "agentNode"
+                },
+                {
+                    "data": {
+                        "form": {
+                            "method": "merge",
+                            "delimiters": [
+                                ","
+                            ],
+                            "script": "{ProductionData:WeeklyFetch@report_evidence}\n\n## 五、下周行动\n{% set selected = ({Agent:WeeklySynthesizer@structured.actions}|default('', true)).split(',') %}{% if not (('orders' in selected) or ('quality' in selected) or ('equipment' in selected) or ('reporting' in selected)) %}{% set selected = ['orders','quality'] %}{% endif %}\n{% if 'orders' in selected %}- 生产计划负责人核对日报中的工单、批次和 MES 工序登记日期，形成逐项差异清单。\n{% endif %}{% if 'quality' in selected %}- 质量负责人核对涉及批次的检验结论和放行凭据，记录仍待确认的批次与文件。\n{% endif %}{% if 'equipment' in selected %}- 设备负责人抽查事件记录的时间、设备编号和维护凭据，列出需要现场复核的事件。\n{% endif %}{% if 'reporting' in selected %}- 班组负责人核对人员日报的日期、来源文件和工单编号，记录需要补充的信息。\n{% endif %}\n{ProductionData:WeeklyFetch@report_sources}",
+                            "outputs": {
+                                "result": {
+                                    "type": "string",
+                                    "value": ""
+                                }
+                            }
+                        },
+                        "label": "StringTransform",
+                        "name": "组合初稿与数据证据"
+                    },
+                    "dragging": false,
+                    "id": "StringTransform:DraftReport",
+                    "measured": {
+                        "height": 80,
+                        "width": 200
+                    },
+                    "position": {
+                        "x": 780,
+                        "y": 370
+                    },
+                    "selected": false,
+                    "sourcePosition": "right",
+                    "targetPosition": "left",
+                    "type": "messageNode"
+                },
+                {
+                    "data": {
+                        "form": {
+                            "method": "merge",
+                            "delimiters": [
+                                ","
+                            ],
+                            "script": "{ProductionData:WeeklyFetch@report_evidence}\n\n## 五、下周行动\n{% set selected = ({Agent:ReportRevision@structured.actions}|default('', true)).split(',') %}{% if not (('orders' in selected) or ('quality' in selected) or ('equipment' in selected) or ('reporting' in selected)) %}{% set selected = ['orders','quality'] %}{% endif %}\n{% if 'orders' in selected %}- 生产计划负责人核对日报中的工单、批次和 MES 工序登记日期，形成逐项差异清单。\n{% endif %}{% if 'quality' in selected %}- 质量负责人核对涉及批次的检验结论和放行凭据，记录仍待确认的批次与文件。\n{% endif %}{% if 'equipment' in selected %}- 设备负责人抽查事件记录的时间、设备编号和维护凭据，列出需要现场复核的事件。\n{% endif %}{% if 'reporting' in selected %}- 班组负责人核对人员日报的日期、来源文件和工单编号，记录需要补充的信息。\n{% endif %}\n{ProductionData:WeeklyFetch@report_sources}",
+                            "outputs": {
+                                "result": {
+                                    "type": "string",
+                                    "value": ""
+                                }
+                            }
+                        },
+                        "label": "StringTransform",
+                        "name": "组合终稿与数据证据"
+                    },
+                    "dragging": false,
+                    "id": "StringTransform:FinalReport",
+                    "measured": {
+                        "height": 80,
+                        "width": 200
+                    },
+                    "position": {
+                        "x": 1340,
+                        "y": 370
+                    },
+                    "selected": false,
+                    "sourcePosition": "right",
+                    "targetPosition": "left",
+                    "type": "messageNode"
                 }
             ]
         },

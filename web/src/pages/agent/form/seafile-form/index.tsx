@@ -1,4 +1,5 @@
 import { FormContainer } from '@/components/form-container';
+import NumberInput from '@/components/originui/number-input';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import {
   Form,
@@ -9,6 +10,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { RAGFlowFormItem } from '@/components/ragflow-form';
 import {
   SeafileDirectoryTree,
   SeafileLibrarySelect,
@@ -36,15 +38,13 @@ const FormSchema = z.object({
   timezone: z.string().optional(),
   default_repo_id: z.string().optional(),
   require_complete: z.boolean().optional(),
+  expected_authors: z.array(z.string()).optional(),
+  expected_weekdays: z.array(z.number().int().min(1).max(7)).min(1).optional(),
+  exclude_paths: z.array(z.string()).optional(),
+  max_files: z.number().int().positive().optional(),
 });
 
-function FieldTip({
-  label,
-  tip,
-}: {
-  label: string;
-  tip: string;
-}) {
+function FieldTip({ label, tip }: { label: string; tip: string }) {
   return (
     <FormLabel className="flex items-center gap-1">
       {label}
@@ -71,9 +71,7 @@ function SeafileForm({ node }: INextOperatorForm) {
       .filter((item) => item.source === DataSourceKey.SEAFILE)
       .map((item) => ({
         value: item.id,
-        label: item.name
-          ? `${item.name}（${item.id.slice(0, 8)}…）`
-          : item.id,
+        label: item.name ? `${item.name}（${item.id.slice(0, 8)}…）` : item.id,
       }));
   }, [list]);
 
@@ -249,6 +247,96 @@ function SeafileForm({ node }: INextOperatorForm) {
                   <Switch
                     checked={!!field.value}
                     onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="expected_authors"
+            render={({ field }) => (
+              <FormItem>
+                <FieldTip
+                  label={t('flow.seafileExpectedAuthors')}
+                  tip={t('flow.seafileExpectedAuthorsTip')}
+                />
+                <FormControl>
+                  <Input
+                    name={field.name}
+                    ref={field.ref}
+                    value={field.value?.join(',') ?? ''}
+                    onBlur={field.onBlur}
+                    onChange={(event) =>
+                      field.onChange(event.target.value.split(/[,，]/))
+                    }
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="expected_weekdays"
+            render={({ field }) => (
+              <FormItem>
+                <FieldTip
+                  label={t('flow.seafileExpectedWeekdays')}
+                  tip={t('flow.seafileExpectedWeekdaysTip')}
+                />
+                <div className="flex flex-wrap gap-3">
+                  {[1, 2, 3, 4, 5, 6, 7].map((day) => {
+                    const selected = field.value ?? [];
+                    return (
+                      <label key={day} className="flex items-center gap-1">
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(day)}
+                          onChange={(event) =>
+                            field.onChange(
+                              event.target.checked
+                                ? [...selected, day].sort()
+                                : selected.filter((value) => value !== day),
+                            )
+                          }
+                        />
+                        {day}
+                      </label>
+                    );
+                  })}
+                </div>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <RAGFlowFormItem name="max_files" label={t('flow.seafileMaxFiles')}>
+            <NumberInput className="w-full" />
+          </RAGFlowFormItem>
+          <FormField
+            control={form.control}
+            name="exclude_paths"
+            render={({ field }) => (
+              <FormItem>
+                <FieldTip
+                  label={t('flow.seafileExcludedPaths')}
+                  tip={t('flow.seafileExcludedPathsTip')}
+                />
+                <FormControl>
+                  <Input
+                    name={field.name}
+                    ref={field.ref}
+                    value={field.value?.join(',') ?? ''}
+                    onBlur={() => {
+                      field.onChange(
+                        (field.value ?? []).map((path) => path.trim()).filter(Boolean),
+                      );
+                      field.onBlur();
+                    }}
+                    onChange={(event) =>
+                      field.onChange(event.target.value ? event.target.value.split(/[,，]/) : [])
+                    }
                   />
                 </FormControl>
                 <FormMessage />

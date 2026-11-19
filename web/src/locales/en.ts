@@ -3054,12 +3054,36 @@ Best for: Documents with flowing, contextually connected content — such as boo
       seafileDefaultRepoTip:
         'Choose a library from the connected Seafile account, for example the daily-report library. Leave empty to scan every library. Library- or directory-scoped connectors keep the library configured on the data source.',
       seafileDefaultRepoPlaceholder: 'Select a library',
-      seafileRequireComplete: 'Block publish if anyone is missing',
+      seafileRequireComplete: 'Check daily reports by person and date',
       seafileRequireCompleteTip:
-        'When on, a missing expected author blocks writing the weekly dataset. Off (default): missing people are only listed in the report.',
+        'Stops the workflow when the roster is missing, a report is overdue, or a matching report cannot be read.',
+      seafileExpectedAuthors: 'Expected authors',
+      seafileExpectedAuthorsTip:
+        'Separate names with commas and match the names in filenames or personnel folders.',
+      seafileExpectedWeekdays: 'Reporting days',
+      seafileExpectedWeekdaysTip:
+        '1 is Monday and 7 is Sunday. Each expected author needs a readable report on each selected day.',
+      seafileMaxFiles: 'Maximum daily reports',
+      seafileExcludedPaths: 'Excluded folders',
+      seafileExcludedPathsTip:
+        'Enter paths relative to the library root, starting with /. Separate paths with commas.',
+      productionDataInheritsWeek: 'The daily-report node sets the reporting week and timezone.',
       productionData: 'Fetch production data',
       productionDataDescription:
-        'Extract this week MES production facts from the latest PostgreSQL snapshot in Seafile.',
+        'Read MES facts for the selected week from a snapshot or a PostgreSQL connection.',
+      productionDataSourceType: 'Production data source',
+      productionDataSourceTypeTip: 'Snapshot mode reads Seafile files. Direct mode filters the selected week in PostgreSQL and reads batches.',
+      productionDataSnapshot: 'Seafile snapshot (.sql / .sql.gz)',
+      productionDataPostgres: 'Direct PostgreSQL connection',
+      productionDataConnectorPlaceholder: 'Select a data source',
+      productionDataPostgresConnector: 'PostgreSQL data source',
+      productionDataPostgresConnectorTip: 'Create the connection in Settings → Data sources, then select it here. Credentials are not stored on the canvas.',
+      productionDataPostgresSchema: 'Business table schema',
+      productionDataPostgresSchemaTip: 'Defaults to public. Reads configured MES tables without executing custom import SQL.',
+      productionDataBatchSize: 'Rows per batch',
+      productionDataBatchSizeTip: 'Uses a server-side cursor. Range: 1–10000. Default: 2000.',
+      productionDataQueryTimeout: 'Query timeout (seconds)',
+      productionDataQueryTimeoutTip: 'Maximum wait per database statement. Range: 1–3600 seconds. Default: 120.',
       productionDataConnector: 'Database snapshot source',
       productionDataConnectorTip:
         'Select the Seafile data source that stores database snapshots. Database credentials are not stored on the canvas.',

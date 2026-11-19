@@ -49,6 +49,8 @@ class LLMParam(ComponentParamBase):
         self.output_structure = None
         self.cite = True
         self.visual_files_var = None
+        self.require_full_prompt = False
+        self.json_mode = False
 
     def check(self):
         self.check_decimal_float(float(self.temperature), "[Agent] Temperature")
@@ -84,6 +86,16 @@ class LLMParam(ComponentParamBase):
             conf["frequency_penalty"] = float(self.frequency_penalty)
         if hasattr(self, "thinking") and self.thinking and self.thinking != "default":
             conf["thinking"] = self.thinking
+        if self.json_mode:
+            output = self.outputs.get("structured", {})
+            if output.get("additionalProperties") is False:
+                schema = {key: value for key, value in output.items() if key in {"type", "properties", "required", "additionalProperties"}}
+                conf["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "agent_output", "strict": True, "schema": schema},
+                }
+            else:
+                conf["response_format"] = {"type": "json_object"}
         return conf
 
 
@@ -191,7 +203,7 @@ class LLM(ComponentBase):
         return None
 
     @classmethod
-    def fit_messages(cls, system_prompt: str, msg: list[dict], max_length) -> tuple[list[dict], str | None]:
+    def fit_messages(cls, system_prompt: str, msg: list[dict], max_length, *, require_full_prompt=False) -> tuple[list[dict], str | None]:
         original_user = ""
         if msg:
             last = msg[-1]
@@ -203,6 +215,10 @@ class LLM(ComponentBase):
         )
         if not original_user:
             return msg_fit, "**ERROR**: LLM user message is empty; the Agent user prompt is blank or rendered empty"
+        if require_full_prompt and (
+            not msg_fit or msg_fit[0]["content"] != system_prompt or str(msg_fit[-1]["content"]).strip() != original_user
+        ):
+            return msg_fit, "日报或生产资料超出模型上下文，已停止以免遗漏。请选择上下文更长的模型或缩小报告范围。"
         return msg_fit, cls.validate_fitted_messages(msg_fit)
 
     @staticmethod
@@ -431,7 +447,7 @@ class LLM(ComponentBase):
             yield value
 
     async def _stream_output_async(self, prompt, msg):
-        msg_fit, fit_error = self.fit_messages(prompt, msg, self.chat_mdl.max_length)
+        msg_fit, fit_error = self.fit_messages(prompt, msg, self.chat_mdl.max_length, require_full_prompt=self._param.require_full_prompt)
         if fit_error:
             logging.error("LLM streaming prompt fit error: %s", fit_error)
             if self.get_exception_default_value():
@@ -489,7 +505,7 @@ class LLM(ComponentBase):
                 if self.check_if_canceled("LLM processing"):
                     return
 
-                msg_fit, fit_error = self.fit_messages(prompt_with_schema, msg, self.chat_mdl.max_length)
+                msg_fit, fit_error = self.fit_messages(prompt_with_schema, msg, self.chat_mdl.max_length, require_full_prompt=self._param.require_full_prompt)
                 if fit_error:
                     logging.error("LLM structured prompt fit error: %s", fit_error)
                     self.set_output("_ERROR", fit_error)
@@ -502,7 +518,12 @@ class LLM(ComponentBase):
                     error = ans
                     continue
                 try:
-                    self.set_output("structured", json_repair.loads(clean_formated_answer(ans)))
+                    result = json_repair.loads(clean_formated_answer(ans))
+                    if self._param.json_mode and (
+                        not isinstance(result, dict) or not set(output_structure.get("required", [])) <= result.keys()
+                    ):
+                        raise ValueError("Structured response does not contain the required keys")
+                    self.set_output("structured", result)
                     return
                 except Exception:
                     msg_fit.append({"role": "user", "content": "The answer can't not be parsed as JSON"})
@@ -522,7 +543,7 @@ class LLM(ComponentBase):
             if self.check_if_canceled("LLM processing"):
                 return
 
-            msg_fit, fit_error = self.fit_messages(prompt, msg, self.chat_mdl.max_length)
+            msg_fit, fit_error = self.fit_messages(prompt, msg, self.chat_mdl.max_length, require_full_prompt=self._param.require_full_prompt)
             if fit_error:
                 logging.error("LLM prompt fit error: %s", fit_error)
                 error = fit_error

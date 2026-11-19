@@ -20,9 +20,10 @@ import os
 import re
 import zipfile
 from abc import ABC
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any, Optional
+from xml.etree import ElementTree
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
 from common.connection_utils import timeout
@@ -31,6 +32,7 @@ from common.data_source.seafile_week import (
     file_in_week,
     normalise_path,
     parse_mtime,
+    parse_report_date,
     path_in_scope,
     resolve_week,
     search_roots_for_libraries,
@@ -38,7 +40,7 @@ from common.data_source.seafile_week import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_FILENAME_REGEX = r"(?:(?P<author>[^/\\]+)-)?(?P<date>\d{4}[-./]\d{1,2}[-./]\d{1,2}).*\.(md|docx|txt)$"
+DEFAULT_FILENAME_REGEX = r"(?:(?P<author>[^/\\]+)-)?(?P<date>\d{4}[-./]\d{1,2}[-./]\d{1,2}).*\.(md|markdown|docx|txt)$"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TEXT_CHARS = 20_000
 TEXT_EXTS = {".md", ".txt", ".markdown"}
@@ -79,14 +81,27 @@ class SeafileParam(ToolParamBase):
         self.week_mode = "this_week"
         self.timezone = "Asia/Shanghai"
         self.expected_authors: list[str] = []
+        self.expected_weekdays = [1, 2, 3, 4, 5]
+        self.exclude_paths: list[str] = []
         self.require_complete = False
         self.allow_list_libraries = False
         self.download_hosts: list[str] = []
         self.max_files = 80
 
     def check(self):
-        if self.max_files is not None:
-            self.check_positive_integer(self.max_files, "Max files")
+        self.check_positive_integer(self.max_files, "Max files")
+        if not isinstance(self.expected_weekdays, list) or not self.expected_weekdays or any(
+            type(day) is not int or not 1 <= day <= 7 for day in self.expected_weekdays
+        ):
+            raise ValueError("应交日报的星期必须是 1–7 的非空列表。")
+        if not isinstance(self.exclude_paths, list) or any(
+            not isinstance(path, str)
+            or not path.strip().startswith("/")
+            or normalise_path(path) == "/"
+            or not path_in_scope(path, "/")
+            for path in self.exclude_paths
+        ):
+            raise ValueError("排除目录必须是资料库内的绝对目录路径，不能选择根目录。")
 
     def get_input_form(self) -> dict[str, dict]:
         return {
@@ -96,23 +111,33 @@ class SeafileParam(ToolParamBase):
 
 
 def _extract_docx_text(blob: bytes) -> str:
-    try:
-        with zipfile.ZipFile(BytesIO(blob)) as archive:
-            xml = archive.read("word/document.xml")
-    except Exception:
-        return ""
-    text = re.sub(rb"</w:p>", b"\n", xml)
-    text = re.sub(rb"<[^>]+>", b"", text)
-    return text.decode("utf-8", errors="ignore")
+    with zipfile.ZipFile(BytesIO(blob)) as archive:
+        entry = archive.getinfo("word/document.xml")
+        if entry.file_size > MAX_FILE_BYTES:
+            raise ValueError("too_large")
+        root = ElementTree.fromstring(archive.read(entry))
+    return "\n".join("".join(p.itertext()).strip() for p in root.iterfind(".//{*}p"))
 
 
 def _decode_file(name: str, blob: bytes) -> tuple[str, str]:
+    if len(blob) > MAX_FILE_BYTES:
+        return "", "too_large"
     ext = os.path.splitext(name)[1].lower()
-    if ext in TEXT_EXTS:
-        return blob.decode("utf-8", errors="replace")[:MAX_TEXT_CHARS], ""
-    if ext in DOCX_EXTS:
-        return _extract_docx_text(blob)[:MAX_TEXT_CHARS], ""
-    return "", f"skipped_{ext.lstrip('.') or 'unknown'}"
+    try:
+        if ext in TEXT_EXTS:
+            text = blob.decode("utf-8-sig")
+        elif ext in DOCX_EXTS:
+            text = _extract_docx_text(blob)
+        else:
+            return "", f"skipped_{ext.lstrip('.') or 'unknown'}"
+    except (UnicodeDecodeError, KeyError, zipfile.BadZipFile, ElementTree.ParseError):
+        return "", "unreadable"
+    except ValueError:
+        return "", "too_large"
+    text = text.strip()
+    if len(text) > MAX_TEXT_CHARS:
+        return "", "too_long"
+    return (text, "") if text else ("", "empty")
 
 
 class Seafile(ToolBase, ABC):
@@ -211,7 +236,7 @@ class Seafile(ToolBase, ABC):
 
     def _match_file(self, path: str, name: str) -> dict[str, str]:
         pattern = self._param.filename_regex or DEFAULT_FILENAME_REGEX
-        match = re.search(pattern, path) or re.search(pattern, name)
+        match = re.fullmatch(pattern, name, re.IGNORECASE) or re.search(pattern, path, re.IGNORECASE)
         groups = match.groupdict() if match else {}
         author = (groups.get("author") or "").strip()
         if not author:
@@ -226,28 +251,28 @@ class Seafile(ToolBase, ABC):
         found: list[dict[str, Any]] = []
 
         def walk(path: str) -> None:
-            if len(found) >= int(self._param.max_files):
+            if any(path_in_scope(path, excluded) for excluded in self._param.exclude_paths):
                 return
-            try:
-                entries = client.list_dir(repo_id, path)
-            except Exception as exc:
-                logger.warning("Seafile list_dir failed path=%s err=%s", path, exc)
-                return
-            for entry in entries:
-                if len(found) >= int(self._param.max_files):
-                    return
+            for entry in client.list_dir(repo_id, path):
                 entry_name = entry.get("name") or ""
                 entry_path = f"{path.rstrip('/')}/{entry_name}"
                 entry_type = entry.get("type")
                 if entry_type == "dir":
                     walk(entry_path)
                     continue
-                if entry_type != "file":
+                if entry_type != "file" or os.path.splitext(entry_name)[1].lower() not in TEXT_EXTS | DOCX_EXTS:
                     continue
                 meta = self._match_file(entry_path, entry_name)
+                report_date = parse_report_date(meta["date"])
+                if self._param.require_complete and (report_date is None or meta["author"] == "unknown"):
+                    if file_in_week(window, mtime=entry.get("mtime")):
+                        raise ValueError(f"无法识别日报人员或业务日期：{entry_path}")
+                    continue
                 if not file_in_week(window, meta.get("date") or "", entry.get("mtime")):
                     continue
                 modified = parse_mtime(entry.get("mtime"))
+                if len(found) >= self._param.max_files:
+                    raise ValueError(f"日报超过 {self._param.max_files} 份，已停止以免遗漏。")
                 found.append(
                     {
                         "path": entry_path,
@@ -256,7 +281,7 @@ class Seafile(ToolBase, ABC):
                         "mtime": modified.isoformat(),
                         "id": entry.get("id") or "",
                         "author": meta["author"],
-                        "report_date": meta["date"],
+                        "report_date": (report_date or modified.astimezone(window.start.tzinfo).date()).isoformat(),
                     }
                 )
 
@@ -276,9 +301,9 @@ class Seafile(ToolBase, ABC):
                 item["skip_reason"] = "no_download_link"
                 return
             blob = client.download(link)
-        except Exception as exc:
+        except Exception:
             item["content"] = ""
-            item["skip_reason"] = f"download_failed:{exc}"
+            item["skip_reason"] = "download_failed"
             return
         text, skip = _decode_file(item["name"], blob)
         item["content"] = text
@@ -287,6 +312,8 @@ class Seafile(ToolBase, ABC):
 
     def _search(self, client: SeafileClient, scope: dict[str, Any], kwargs: dict[str, Any]) -> dict[str, Any]:
         targets = self._resolve_search_targets(client, scope, kwargs)
+        if self._param.require_complete and len(targets) != 1:
+            raise ValueError("请为日报指定唯一的 Seafile 资料库和目录。")
         window = resolve_week(
             now=datetime.now(timezone.utc),
             timezone_name=self._param.timezone or "Asia/Shanghai",
@@ -294,16 +321,12 @@ class Seafile(ToolBase, ABC):
             query=self._canvas.get_variable_value("sys.query") or "",
         )
         files: list[dict[str, Any]] = []
-        path_notes: list[str] = []
         searched_roots: list[dict[str, str]] = []
         for repo_id, root in targets:
             items = self._walk_files(client, repo_id, root, window)
-            used_root = root
-            if not items and root != "/":
-                path_notes.append(f"{repo_id}:{root} missing or empty, fallback /")
-                items = self._walk_files(client, repo_id, "/", window)
-                used_root = "/"
-            searched_roots.append({"repo_id": repo_id, "path": used_root})
+            if len(files) + len(items) > self._param.max_files:
+                raise ValueError(f"日报超过 {self._param.max_files} 份，已停止以免遗漏。")
+            searched_roots.append({"repo_id": repo_id, "path": root})
             for item in items:
                 item["repo_id"] = repo_id
                 self._download_text(client, repo_id, item)
@@ -311,22 +334,34 @@ class Seafile(ToolBase, ABC):
         repo_id = targets[0][0] if len(targets) == 1 else ""
         root = searched_roots[0]["path"] if searched_roots else "/"
 
-        by_author: dict[str, list[dict[str, Any]]] = {}
+        by_person_date: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        unreadable = []
         for item in files:
-            by_author.setdefault(item.get("author") or "unknown", []).append(item)
-        files_by_author = [{"author": author, "files": rows} for author, rows in sorted(by_author.items())]
-
-        expected = [a.strip() for a in (self._param.expected_authors or []) if str(a).strip()]
-        received_authors = {row["author"] for row in files_by_author if row["author"] != "unknown"}
-        missing = [name for name in expected if name not in received_authors]
-        if not files:
-            coverage = "empty"
-        elif self._param.require_complete and expected and missing:
+            if not item["content"]:
+                unreadable.append({"path": item["path"], "reason": item.get("skip_reason") or "empty"})
+                continue
+            by_person_date.setdefault((item["author"], item["report_date"]), []).append(item)
+        daily_entries = [
+            {"author": author, "date": day, "files": sorted(items, key=lambda item: (item["repo_id"], item["path"]))}
+            for (author, day), items in sorted(by_person_date.items())
+        ]
+        expected = sorted({str(name).strip() for name in self._param.expected_authors if str(name).strip()})
+        dates = [
+            day.isoformat()
+            for i in range((window.end.date() - window.start.date()).days + 1)
+            if (day := window.start.date() + timedelta(days=i)).isoweekday() in self._param.expected_weekdays
+        ]
+        missing_days = [
+            {"author": author, "date": day} for author in expected for day in dates if (author, day) not in by_person_date
+        ]
+        if self._param.require_complete and (not expected or not dates or missing_days or unreadable or not daily_entries):
             coverage = "blocked"
-        elif expected and missing:
+        elif not daily_entries:
+            coverage = "empty"
+        elif missing_days or unreadable:
             coverage = "insufficient"
         else:
-            coverage = "complete"
+            coverage = "complete" if expected and dates else "unverified"
 
         return {
             "week_id": window.week_id,
@@ -337,11 +372,14 @@ class Seafile(ToolBase, ABC):
             "repo_id": repo_id,
             "path": root,
             "coverage_status": coverage,
-            "received_count": len(files),
-            "missing_authors": missing,
+            "received_count": sum(len(entry["files"]) for entry in daily_entries),
+            "expected_count": len(expected) * len(dates),
+            "expected_authors": expected,
+            "missing_authors": sorted({row["author"] for row in missing_days}),
+            "missing_reports": missing_days,
+            "unreadable_reports": unreadable,
             "files": files,
-            "files_by_author": files_by_author,
-            "path_notes": path_notes,
+            "daily_entries": daily_entries,
             "searched_roots": searched_roots,
         }
 
@@ -370,7 +408,7 @@ class Seafile(ToolBase, ABC):
                 "coverage_status": "empty",
                 "received_count": 0,
                 "files": [],
-                "files_by_author": [],
+                    "daily_entries": [],
                 "missing_authors": [],
                 "week_id": "",
                 "previous_week_id": "",
@@ -380,11 +418,15 @@ class Seafile(ToolBase, ABC):
             self.set_output("formalized_content", "")
             return payload
 
-        lines = []
-        for item in payload.get("files") or []:
-            header = f"### {item.get('author', 'unknown')} — {item.get('name')}"
-            body = item.get("content") or f"[{item.get('skip_reason') or 'empty'}]"
-            lines.append(f"{header}\n{body}")
+        if payload.get("coverage_status") == "blocked":
+            missing = "、".join(f"{row['author']} {row['date']}" for row in payload["missing_reports"][:12])
+            self.set_output("_ERROR", f"日报覆盖未通过。检查应交人员和日期。缺交 {len(payload['missing_reports'])} 项、读取失败 {len(payload['unreadable_reports'])} 份。{missing}")
+        lines = [
+            f"### {entry['author']} | {entry['date']}\n" + "\n\n".join(
+                f"来源 {item['path']}\n{item['content']}" for item in entry["files"]
+            )
+            for entry in payload.get("daily_entries", [])
+        ]
         formalized = "\n\n".join(lines)
         self.set_output("json", payload)
         self.set_output("formalized_content", formalized)

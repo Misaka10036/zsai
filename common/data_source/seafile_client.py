@@ -197,10 +197,16 @@ class SeafileClient:
         resp.raise_for_status()
         return resp.content
 
-    def open_download(self, url: str, timeout: int = 600):
+    def open_download(self, url: str, timeout: int = 600, *, byte_range: tuple[int, int] | None = None):
         """Open a streaming download response; the caller must close it."""
         self.assert_download_host_allowed(url)
-        resp = rl_requests.get(url, timeout=timeout, stream=True)
+        headers = {}
+        if byte_range is not None:
+            start, end = byte_range
+            if start < 0 or end < start:
+                raise ValueError("Invalid download byte range")
+            headers["Range"] = f"bytes={start}-{end}"
+        resp = rl_requests.get(url, timeout=timeout, stream=True, **({"headers": headers} if headers else {}))
         resp.raise_for_status()
         return resp
 

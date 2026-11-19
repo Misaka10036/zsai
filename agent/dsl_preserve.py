@@ -61,13 +61,6 @@ def _preserve_agent_params(new_params: dict[str, Any], old_params: dict[str, Any
         new_params["outputs"] = old_params.get("outputs")
 
 
-def _preserve_begin_params(new_params: dict[str, Any], old_params: dict[str, Any]) -> None:
-    if new_params.get("mode") == "conversational" and old_params.get("mode") == "task":
-        new_params["mode"] = "task"
-        if old_params.get("prologue"):
-            new_params["prologue"] = old_params.get("prologue")
-
-
 def _preserve_graph(new_dsl: dict[str, Any], old_dsl: dict[str, Any]) -> None:
     old_graph = old_dsl.get("graph") if isinstance(old_dsl.get("graph"), dict) else {}
     new_graph = new_dsl.setdefault("graph", {})
@@ -94,9 +87,7 @@ def _preserve_graph(new_dsl: dict[str, Any], old_dsl: dict[str, Any]) -> None:
         if not isinstance(new_form, dict) or not isinstance(old_form, dict):
             continue
         label = ((node.get("data") or {}).get("label")) or ""
-        if node.get("id") == "begin" or label == "Begin":
-            _preserve_begin_params(new_form, old_form)
-        elif label == "Agent" or str(node.get("id") or "").startswith("Agent:"):
+        if label == "Agent" or str(node.get("id") or "").startswith("Agent:"):
             _preserve_agent_params(new_form, old_form)
 
     old_edges = [e for e in (old_graph.get("edges") or []) if isinstance(e, dict)]
@@ -122,9 +113,7 @@ def merge_preserved_agent_fields(new_dsl: Any, old_dsl: Any) -> Any:
             new_params = _params(new_comp)
             old_params = _params(old_comp)
             name = ((new_comp.get("obj") or {}).get("component_name")) or ""
-            if cid == "begin" or name == "Begin":
-                _preserve_begin_params(new_params, old_params)
-            elif name == "Agent":
+            if name == "Agent":
                 _preserve_agent_params(new_params, old_params)
     _preserve_graph(new_dsl, old_dsl)
     return new_dsl

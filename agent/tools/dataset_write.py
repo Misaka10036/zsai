@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import os
 import re
 from abc import ABC
@@ -23,17 +24,20 @@ from typing import Any
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
 from common.connection_utils import timeout
+from common import settings
+from common.misc_utils import get_uuid
 from common.constants import TaskStatus
 from common.data_source.seafile_client import SeafileClient
 from common.data_source.seafile_week import (
     WEEK_ID_RE,
+    completed_daily_window,
     normalize_weekly_output_format,
-    render_weekly_report,
     resolve_library_id,
     seafile_publish_configured,
     weekly_report_content_type,
     weekly_report_filename,
 )
+from common.data_source.weekly_report import render_weekly_report
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +84,9 @@ class DatasetWriteParam(ToolParamBase):
         self.seafile_repo_id = ""
         self.seafile_path = ""
         self.output_format = "md"
+        self.production_data = ""
+        self.daily_data = ""
+        self.final_review = ""
 
     def check(self):
         policy = (self.publish_policy or "auto").lower()
@@ -177,7 +184,89 @@ class DatasetWrite(ToolBase, ABC):
         filename = weekly_report_filename(week_id, fmt)
         if not FILENAME_RE.fullmatch(filename):
             raise ValueError(f"computed filename rejected: {filename}")
-        return filename, render_weekly_report(content, fmt)
+        data = self._param.production_data
+        if isinstance(data, str) and data:
+            data = self._canvas.get_variable_value(data)
+            if isinstance(data, str):
+                data = json.loads(data)
+        if data and not isinstance(data, dict):
+            raise ValueError("DatasetWrite production_data must resolve to a JSON object.")
+        return filename, render_weekly_report(content, fmt, production_data=data or None)
+
+    def _check_weekly_release(self, week_id: str, content: str) -> None:
+        daily = self._canvas.get_variable_value(self._param.daily_data)
+        window = completed_daily_window(daily)
+        production = self._canvas.get_variable_value(self._param.production_data)
+        if not isinstance(production, dict) or production.get("coverage_status") != "complete":
+            raise ValueError("生产数据覆盖未通过，不能发布周报。")
+        if week_id != window.week_id or any(production.get(key) != daily[key] for key in ("week_id", "start", "end")):
+            raise ValueError("日报和生产库的统计窗口不一致，不能发布周报。")
+        review = self._canvas.get_variable_value(self._param.final_review)
+        if not isinstance(review, dict) or review.keys() != {"passed"} or review["passed"] is not True:
+            raise ValueError("周报终稿复核未通过，不能发布周报。")
+        if not isinstance(content, str) or not content.strip() or week_id not in content.splitlines()[0]:
+            raise ValueError("周报终稿缺少有效的报告周标题。")
+        expected = {(entry["author"], entry["date"]) for entry in daily["daily_entries"]}
+        sections = re.split(r"(?m)^#{1,6}\s+", content)
+        roster = next((section for section in sections if section.splitlines() and section.splitlines()[0].strip() == "人员日报汇总"), "")
+        rows = [line.strip() for line in roster.splitlines() if line.strip().startswith("|")]
+        if len(rows) < 3 or not re.fullmatch(r"\|(?:\s*:?-{3,}:?\s*\|){4}", rows[1]):
+            raise ValueError("人员日报汇总缺少有效的 Markdown 表格。")
+        actual = []
+        for line in rows[2:]:
+            cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip("|"))]
+            if len(cells) != 4 or not all(cells):
+                raise ValueError("人员日报汇总缺少进展、阻塞或 MES 对照。")
+            actual.append((cells[0], cells[1]))
+        if set(actual) != expected or len(actual) != len(expected):
+            raise ValueError("终稿的人员日报汇总未覆盖正确的人员和日期，不能发布周报。")
+
+    def _publish_files(self, kb, filename, blob, tenant_id, existing, *, verify_storage=False):
+        from api.db.services.document_service import DocumentService
+        from api.db.services.file_service import FileService
+
+        doc_id = existing.id if existing else get_uuid()
+        previous = None
+        if existing:
+            previous = settings.STORAGE_IMPL.get(kb.id, existing.location)
+            if previous is None:
+                raise RuntimeError("旧周报无法备份，已停止覆盖。")
+        attachment_id = get_uuid()
+        settings.STORAGE_IMPL.put(tenant_id, attachment_id, blob)
+        try:
+            if verify_storage and settings.STORAGE_IMPL.get(tenant_id, attachment_id) != blob:
+                raise RuntimeError("无法读回生成的周报附件。")
+            target = _MemoryUpload(filename, blob, doc_id=doc_id)
+            if previous != blob:
+                errors, uploads = FileService.upload_document(kb, [target], tenant_id)
+                if errors or not uploads:
+                    raise RuntimeError("; ".join(errors) if errors else "写入周报知识库失败。")
+                doc, _ = uploads[0]
+                doc_id = doc["id"] if isinstance(doc, dict) else doc.id
+                if verify_storage:
+                    location = doc["location"] if isinstance(doc, dict) else doc.location
+                    if settings.STORAGE_IMPL.get(kb.id, location) != blob:
+                        raise RuntimeError("无法从知识库读回所生成的周报。")
+            seafile = self._write_seafile(filename, blob)
+        except Exception:
+            try:
+                if existing and previous != blob:
+                    settings.STORAGE_IMPL.put(kb.id, existing.location, previous, kb.tenant_id)
+                    restored = DocumentService.update_by_id(existing.id, {"size": existing.size, "content_hash": existing.content_hash})
+                    if not restored or settings.STORAGE_IMPL.get(kb.id, existing.location) != previous:
+                        raise RuntimeError("无法读回回滚后的知识库周报。")
+                elif not existing:
+                    found, document = DocumentService.get_by_id(doc_id)
+                    if found and document.kb_id == kb.id:
+                        errors = FileService.delete_docs([doc_id], tenant_id)
+                        if errors:
+                            raise RuntimeError(errors)
+            except Exception as rollback_error:
+                raise RuntimeError("周报发布失败且知识库回滚失败，需要检查两处文件版本。") from rollback_error
+            finally:
+                settings.STORAGE_IMPL.rm(tenant_id, attachment_id)
+            raise
+        return doc_id, attachment_id, seafile
 
     def _resolve_week_id(self, kwargs: dict[str, Any]) -> str:
         week_id = (kwargs.get("week_id") or getattr(self._param, "week_id", "") or "").strip()
@@ -199,39 +288,39 @@ class DatasetWrite(ToolBase, ABC):
             self.set_output("formalized_content", "DatasetWrite skipped (draft).")
             return result
 
+        lock = None
         try:
             from api.db.services.document_service import DocumentService
             from api.db.services.doc_metadata_service import DocMetadataService
-            from api.db.services.file_service import FileService
             from api.db.services.knowledgebase_service import KnowledgebaseService
 
             dataset_id = self._resolve_dataset_id()
             week_id = self._resolve_week_id(kwargs)
-            filename, blob = self._report_file(week_id, kwargs.get("content"))
+            content = kwargs.get("content")
+            guarded = bool(self._param.daily_data or self._param.final_review)
+            if guarded:
+                self._check_weekly_release(week_id, content)
+            filename, blob = self._report_file(week_id, content)
             fmt = self._output_format()
 
             ok, kb = KnowledgebaseService.get_by_id(dataset_id)
             if not ok:
                 raise ValueError(f"Dataset {dataset_id} was not found.")
+            tenant_id = self._canvas.get_tenant_id()
+            if guarded:
+                from rag.utils.redis_conn import RedisDistributedLock
+                report_lock = RedisDistributedLock(f"weekly-report:{tenant_id}:{filename}", timeout=int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 120)) + 60)
+                if not report_lock.acquire():
+                    raise ValueError("同一周报正在发布，请等待后重试。")
+                lock = report_lock
 
             existing = list(DocumentService.query(name=filename, kb_id=dataset_id))
             if len(existing) > 1:
                 raise RuntimeError(f"ambiguous_name: {len(existing)} documents named {filename} in dataset {dataset_id}")
 
-            tenant_id = self._canvas.get_tenant_id()
-            if existing:
-                upload = _MemoryUpload(filename, blob, doc_id=existing[0].id)
-            else:
-                upload = _MemoryUpload(filename, blob)
-
-            err, files = FileService.upload_document(kb, [upload], tenant_id)
-            if err:
-                raise RuntimeError("; ".join(err))
-            if not files:
-                raise RuntimeError("DatasetWrite upload returned no document.")
-
-            doc, _stored = files[0]
-            doc_id = doc["id"] if isinstance(doc, dict) else doc.id
+            doc_id, attachment_id, seafile = self._publish_files(
+                kb, filename, blob, tenant_id, existing[0] if existing else None, verify_storage=guarded
+            )
             DocMetadataService.update_document_metadata(
                 doc_id,
                 {
@@ -263,13 +352,15 @@ class DatasetWrite(ToolBase, ABC):
                 "output_format": fmt,
                 "ingest": "queued",
             }
-            seafile = self._write_seafile(filename, blob)
             if seafile:
                 result["seafile"] = seafile
                 summary = f"Wrote {filename} ({result['action']}). Seafile {seafile.get('path')} ({seafile.get('action')})."
             else:
                 result["seafile"] = {"action": "skipped"}
                 summary = f"Wrote {filename} ({result['action']})."
+            result["download_url"] = f"/api/v1/agents/attachments/{attachment_id}/download?ext={fmt}&filename={filename}"
+            result["attachment_id"] = attachment_id
+            summary += f" [下载报告]({result['download_url']})"
             self.set_output("json", result)
             self.set_output("formalized_content", summary)
             return result
@@ -279,3 +370,6 @@ class DatasetWrite(ToolBase, ABC):
             self.set_output("json", {"action": "error", "error": str(exc)})
             self.set_output("formalized_content", "")
             return str(exc)
+        finally:
+            if lock is not None:
+                lock.release()

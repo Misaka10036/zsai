@@ -113,6 +113,14 @@ def test_litellm_preserves_known_generation_params():
     assert cleaned == gen_conf
 
 
+def test_response_schema_uses_deepseek_json_object_mode():
+    response_format = {"type": "json_schema", "json_schema": {"name": "report_review", "schema": {"type": "object"}}}
+    deepseek = _make_litellm("deepseek-chat", SupportedLiteLLMProvider.DeepSeek)
+    ollama = _make_litellm("local-chat", SupportedLiteLLMProvider.Ollama)
+    assert deepseek._clean_conf({"response_format": response_format})["response_format"] == {"type": "json_object"}
+    assert ollama._clean_conf({"response_format": response_format})["response_format"] == response_format
+
+
 def test_litellm_preserves_thinking_param():
     """``thinking`` is a valid LiteLLM parameter even without a provider policy."""
     cleaned = _make_litellm()._clean_conf({"thinking": {"type": "enabled"}, "temperature": 1.0})

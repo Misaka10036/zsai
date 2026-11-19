@@ -61,6 +61,8 @@ def _install_rag_llm_stub():
         Tongyi_Qianwen = "Tongyi-Qianwen"
         Dashscope = "Dashscope"
         Moonshot = "Moonshot"
+        DeepSeek = "DeepSeek"
+        Anthropic = "Anthropic"
         Nvidia = "NVIDIA"
         Bedrock = "Bedrock"
         Ollama = "Ollama"

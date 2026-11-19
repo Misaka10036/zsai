@@ -1,7 +1,7 @@
 from agent.dsl_preserve import merge_preserved_agent_fields
 
 
-def test_merge_keeps_agent_prompt_tools_and_subagent_nodes():
+def test_merge_keeps_agent_fields_and_accepts_explicit_begin_changes():
     old = {
         "components": {
             "begin": {"obj": {"component_name": "Begin", "params": {"mode": "task", "prologue": "绑定后运行"}}},
@@ -77,7 +77,9 @@ def test_merge_keeps_agent_prompt_tools_and_subagent_nodes():
     assert "日报原文" in ws["prompts"][0]["content"]
     assert ws["sys_prompt"] == "你是周报主编"
     assert ws["tools"][0]["id"] == "Agent:ThemeAnalyst"
-    assert merged["components"]["begin"]["obj"]["params"]["mode"] == "task"
+    assert merged["components"]["begin"]["obj"]["params"] == {"mode": "conversational", "prologue": "你好"}
+    begin = next(node for node in merged["graph"]["nodes"] if node["id"] == "begin")
+    assert begin["data"]["form"] == {"mode": "conversational", "prologue": "你好"}
     ids = [n["id"] for n in merged["graph"]["nodes"]]
     assert "Agent:ThemeAnalyst" in ids
     assert any(e.get("target") == "Agent:ThemeAnalyst" for e in merged["graph"]["edges"])

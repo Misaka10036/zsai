@@ -1907,6 +1907,9 @@ class LiteLLMBase(ABC):
 
         deepseek_max_tokens = None
         if self.provider == SupportedLiteLLMProvider.DeepSeek:
+            response_format = gen_conf.get("response_format")
+            if isinstance(response_format, dict) and response_format.get("type") == "json_schema":
+                gen_conf["response_format"] = {"type": "json_object"}
             # DeepSeek's API uses the legacy OpenAI-compatible max_tokens field.
             # LiteLLM accepts max_completion_tokens generically, but does not
             # translate it for DeepSeek and the provider then falls back to 8192.

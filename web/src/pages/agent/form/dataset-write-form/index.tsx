@@ -35,6 +35,7 @@ const FormSchema = z.object({
   content: z.string().optional(),
   week_id: z.string().optional(),
   output_format: z.string().optional(),
+  production_data: z.string().optional(),
   seafile_connector_id: z.string().optional(),
   seafile_repo_id: z.string().optional(),
   seafile_path: z.string().optional(),

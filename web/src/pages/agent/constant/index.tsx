@@ -457,10 +457,13 @@ export const initialSeafileValues = {
   connector_id: '',
   path: '/日报',
   filename_regex:
-    '(?:(?P<author>[^/\\\\]+)-)?(?P<date>\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}).*\\.(md|docx|txt)$',
+    '(?:(?P<author>[^/\\\\]+)-)?(?P<date>\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}).*\\.(md|markdown|docx|txt)$',
   week_mode: 'this_week',
   timezone: 'Asia/Shanghai',
-  expected_authors: [],
+  expected_authors: [] as string[],
+  expected_weekdays: [1, 2, 3, 4, 5],
+  exclude_paths: [] as string[],
+  max_files: 80,
   require_complete: false,
   default_repo_id: '',
   action: 'search',
@@ -471,7 +474,11 @@ export const initialSeafileValues = {
 };
 
 export const initialProductionDataValues = {
+  source_type: 'snapshot',
   connector_id: '',
+  postgres_schema: 'public',
+  postgres_batch_size: 2000,
+  query_timeout: 120,
   path: '/数据库镜像',
   default_repo_id: '',
   filename_regex: '.*\\.sql(?:\\.gz)?$',
@@ -479,6 +486,7 @@ export const initialProductionDataValues = {
   timezone: 'Asia/Shanghai',
   sample_limit: 8,
   skip_if_missing: false,
+  daily_data: '',
   outputs: {
     json: { type: 'object', value: {} },
     formalized_content: { type: 'string', value: '' },
@@ -492,6 +500,7 @@ export const initialDatasetWriteValues = {
   content: '',
   week_id: '',
   output_format: 'md',
+  production_data: '',
   seafile_connector_id: '',
   seafile_repo_id: '周报',
   seafile_path: '/',

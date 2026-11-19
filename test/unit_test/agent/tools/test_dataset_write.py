@@ -13,13 +13,16 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from zipfile import ZipFile
 
 import pytest
 
 from agent.tools.dataset_write import DatasetWrite, DatasetWriteParam
-from common.data_source.seafile_week import render_weekly_report, weekly_report_filename
+from common.data_source.seafile_week import weekly_report_filename
+from common.data_source.weekly_report import render_weekly_report
 
 
 def _make_tool(output_format="md", repo="周报", path="/", connector_id="conn-1"):
@@ -44,12 +47,17 @@ def _make_tool(output_format="md", repo="周报", path="/", connector_id="conn-1
     return tool, outputs
 
 
+def _word_document(blob):
+    with ZipFile(BytesIO(blob)) as archive:
+        return archive.read("word/document.xml")
+
+
 def test_dataset_write_report_file_uses_shipped_renderer():
     tool, _ = _make_tool(output_format="docx")
     markdown = "## 摘要\nWEEKLY-REPORT-PROBE"
     filename, blob = tool._report_file("2026-W33", markdown)
     assert filename == weekly_report_filename("2026-W33", "docx")
-    assert blob == render_weekly_report(markdown, "docx")
+    assert _word_document(blob) == _word_document(render_weekly_report(markdown, "docx"))
     assert filename.endswith(".docx")
     assert blob[:2] == b"PK"
 
@@ -169,12 +177,81 @@ def test_dataset_write_invoke_publishes_chosen_format(monkeypatch):
     monkeypatch.setattr(doc_mod, "DocumentService", FakeDocService)
     monkeypatch.setattr(meta_mod, "DocMetadataService", FakeMeta)
     monkeypatch.setattr(file_mod, "FileService", FakeFileService)
+    from common import settings
+    monkeypatch.setattr(settings, "STORAGE_IMPL", SimpleNamespace(put=lambda *_args: None))
     monkeypatch.setattr(tool, "_write_seafile", lambda filename, content: {"action": "created", "path": f"/周报/{filename}"})
 
     result = tool._invoke(week_id="2026-W33", content=markdown)
     assert result["filename"] == expected_name
     assert result["output_format"] == "docx"
     assert uploaded["filename"] == expected_name
-    assert uploaded["blob"] == expected_blob
+    assert _word_document(uploaded["blob"]) == _word_document(expected_blob)
     assert uploaded["meta"]["output_format"] == "docx"
     assert outputs["json"]["filename"] == expected_name
+
+
+@pytest.mark.parametrize("fault", ["daily", "production", "week", "review", "person"])
+def test_weekly_release_rejects_missing_inputs_before_publication(fault):
+    tool, _ = _make_tool(output_format="pdf")
+    tool._param.daily_data = "daily"
+    tool._param.production_data = "production"
+    tool._param.final_review = "review"
+    window = {"week_id": "2026-W33", "start": "2026-08-10T00:00:00+08:00", "end": "2026-08-16T23:59:59.999999+08:00"}
+    data = {
+        "daily": {**window, "timezone": "Asia/Shanghai", "coverage_status": "complete", "expected_count": 1,
+                  "daily_entries": [{"author": "甲", "date": "2026-08-10"}]},
+        "production": {**window, "coverage_status": "complete"},
+        "review": {"passed": True},
+    }
+    tool._canvas.get_variable_value = data.get
+    good_content = (
+        "# 2026-W33 生产经营周报\n\n### 人员日报汇总\n"
+        "| 人员 | 日期 | 进展或阻塞 | MES 对照 |\n| --- | --- | --- | --- |\n"
+        "| 甲 | 2026-08-10 | 已核对日报 | 同周核对 |"
+    )
+    tool._check_weekly_release("2026-W33", good_content)
+    if fault == "daily":
+        data["daily"]["coverage_status"] = "blocked"
+    elif fault == "production":
+        data["production"]["coverage_status"] = "partial"
+    elif fault == "week":
+        data["production"]["end"] = "2026-08-15T00:00:00+08:00"
+    elif fault == "review":
+        data["review"] = {"passed": False}
+    else:
+        good_content = good_content.replace("甲", "乙")
+    with pytest.raises(ValueError):
+        tool._check_weekly_release("2026-W33", good_content)
+
+
+def test_seafile_failure_restores_the_previous_knowledge_base_report(monkeypatch):
+    from api.db.services import document_service, file_service
+    from common import settings
+
+    tool, _ = _make_tool(output_format="pdf")
+    existing = SimpleNamespace(id="report", location="report.pdf", size=3, content_hash="previous")
+    kb = SimpleNamespace(id="kb", tenant_id="tenant")
+    blobs = {(kb.id, existing.location): b"old"}
+
+    def upload(kb, targets, tenant_id):
+        assert targets[0].id == existing.id
+        blobs[kb.id, existing.location] = targets[0].read()
+        return [], [({"id": existing.id, "location": existing.location}, None)]
+
+    def fail_mirror(*_args):
+        raise OSError("unreachable")
+
+    storage = SimpleNamespace(
+        put=lambda bucket, key, blob, *_: blobs.__setitem__((bucket, key), blob),
+        get=lambda bucket, key: blobs.get((bucket, key)),
+        rm=lambda bucket, key: blobs.pop((bucket, key), None),
+    )
+    metadata = MagicMock(return_value=True)
+    monkeypatch.setattr(settings, "STORAGE_IMPL", storage)
+    monkeypatch.setattr(file_service.FileService, "upload_document", upload)
+    monkeypatch.setattr(document_service.DocumentService, "update_by_id", metadata)
+    monkeypatch.setattr(tool, "_write_seafile", fail_mirror)
+    with pytest.raises(OSError, match="unreachable"):
+        tool._publish_files(kb, "weekly-report-2026-W33.pdf", b"new", "tenant", existing, verify_storage=True)
+    assert blobs == {(kb.id, existing.location): b"old"}
+    metadata.assert_called_once_with(existing.id, {"size": 3, "content_hash": "previous"})

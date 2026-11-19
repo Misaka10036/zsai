@@ -3,6 +3,13 @@ import pytest
 from agent.component.llm import LLM, LLMParam
 
 
+def test_weekly_inputs_are_rejected_if_the_model_would_trim_production_data():
+    user = {"role": "user", "content": "日报内容 " * 400 + "末尾是生产数据"}
+    fitted, error = LLM.fit_messages("生成报告", [user], 130, require_full_prompt=True)
+    assert "末尾是生产数据" not in fitted[-1]["content"]
+    assert error and "模型上下文" in error
+
+
 def _llm(prompts=None):
     cpn = LLM.__new__(LLM)
     cpn._param = LLMParam()

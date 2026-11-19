@@ -76,6 +76,8 @@ def rewrite_seafile_url_for_runtime(seafile_url: str) -> tuple[str, list[str]]:
 def path_in_scope(path: str, sync_path: str) -> bool:
     path = normalise_path(path)
     sync_path = normalise_path(sync_path)
+    if any(part in {".", ".."} for part in path.split("/")):
+        return False
     if sync_path == "/":
         return True
     return path == sync_path or path.startswith(sync_path.rstrip("/") + "/")
@@ -83,6 +85,8 @@ def path_in_scope(path: str, sync_path: str) -> bool:
 WEEK_ID_RE = re.compile(r"(\d{4})-W(\d{2})")
 DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
 FLEX_DATE_RE = re.compile(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})")
+LAST_WEEK_RE = re.compile(r"上(?:一|个)?(?:完整)?周|\blast week\b", re.IGNORECASE)
+THIS_WEEK_RE = re.compile(r"本周|这(?:一)?周|\bthis week\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -108,7 +112,7 @@ def week_bounds(week_id: str, tz: ZoneInfo) -> tuple[datetime, datetime]:
     monday = date.fromisocalendar(year, week, 1)
     sunday = monday + timedelta(days=6)
     start = datetime(monday.year, monday.month, monday.day, tzinfo=tz)
-    end = datetime(sunday.year, sunday.month, sunday.day, 23, 59, 59, tzinfo=tz)
+    end = datetime(sunday.year, sunday.month, sunday.day, 23, 59, 59, 999999, tzinfo=tz)
     return start, end
 
 
@@ -157,15 +161,17 @@ def resolve_week(
     week_id = parse_week_from_query(query or "")
     mode = (week_mode or "this_week").strip()
     if not week_id:
-        if mode == "last_complete_week":
+        last_week = LAST_WEEK_RE.search(query) or (not THIS_WEEK_RE.search(query) and mode == "last_complete_week")
+        if last_week:
             last_sunday = local_today - timedelta(days=local_today.isoweekday())
             week_id = iso_week_id(last_sunday)
         else:
             week_id = iso_week_id(local_today)
 
     start, end = week_bounds(week_id, tz)
-    if mode != "last_complete_week" and end > local_now:
-        end = local_now
+    if start > local_now:
+        raise ValueError("报告周尚未开始。")
+    end = min(end, local_now)
     return WeekWindow(
         week_id=week_id,
         start=start,
@@ -173,6 +179,26 @@ def resolve_week(
         previous_week_id=previous_iso_week_id(week_id),
         timezone=timezone_name,
     )
+
+
+def completed_daily_window(data: object) -> WeekWindow:
+    if (
+        not isinstance(data, dict)
+        or data.get("coverage_status") != "complete"
+        or not data.get("expected_count")
+        or not data.get("daily_entries")
+        or data.get("missing_reports")
+        or data.get("unreadable_reports")
+    ):
+        raise ValueError("日报尚未通过逐人逐日覆盖检查。")
+    week_id = data["week_id"]
+    timezone_name = data["timezone"]
+    zone = ZoneInfo(timezone_name)
+    first, last = week_bounds(week_id, zone)
+    start, end = (datetime.fromisoformat(data[key]) for key in ("start", "end"))
+    if start.tzinfo is None or end.tzinfo is None or start != first or not first <= end <= last:
+        raise ValueError("日报统计窗口无效。")
+    return WeekWindow(week_id, first, end.astimezone(zone), previous_iso_week_id(week_id), timezone_name)
 
 
 WEEKLY_OUTPUT_FORMATS = ("md", "docx", "pdf")
@@ -209,95 +235,6 @@ def weekly_report_filename(week_id: str, output_format: str | None = "md") -> st
         raise ValueError(f"week_id must look like YYYY-Www, got {week_id!r}")
     fmt = normalize_weekly_output_format(output_format)
     return f"weekly-report-{week_id}.{fmt}"
-
-
-def _markdown_blocks(content: str) -> list[tuple[str, str]]:
-    blocks: list[tuple[str, str]] = []
-    for raw in (content or "").splitlines():
-        line = raw.rstrip()
-        if not line.strip():
-            continue
-        if line.startswith("### "):
-            blocks.append(("h3", line[4:].strip()))
-        elif line.startswith("## "):
-            blocks.append(("h2", line[3:].strip()))
-        elif line.startswith("# "):
-            blocks.append(("h1", line[2:].strip()))
-        elif line.startswith(("- ", "* ")):
-            blocks.append(("li", line[2:].strip()))
-        else:
-            blocks.append(("p", line))
-    return blocks
-
-
-def _markdown_to_docx(content: str) -> bytes:
-    from io import BytesIO
-
-    from docx import Document
-    from docx.enum.text import WD_PARAGRAPH_ALIGNMENT
-    from docx.shared import Pt
-
-    document = Document()
-    style = document.styles["Normal"]
-    style.font.name = "Calibri"
-    style.font.size = Pt(11)
-    for kind, text in _markdown_blocks(content):
-        if kind == "h1":
-            document.add_heading(text, level=1)
-        elif kind == "h2":
-            document.add_heading(text, level=2)
-        elif kind == "h3":
-            document.add_heading(text, level=3)
-        elif kind == "li":
-            document.add_paragraph(text, style="List Bullet")
-        else:
-            paragraph = document.add_paragraph(text)
-            paragraph.alignment = WD_PARAGRAPH_ALIGNMENT.LEFT
-    if not document.paragraphs:
-        document.add_paragraph("")
-    buffer = BytesIO()
-    document.save(buffer)
-    return buffer.getvalue()
-
-
-def _markdown_to_pdf(content: str) -> bytes:
-    from io import BytesIO
-
-    from reportlab.lib.pagesizes import A4
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-    from reportlab.pdfgen.canvas import Canvas
-
-    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
-    buffer = BytesIO()
-    page = Canvas(buffer, pagesize=A4, pageCompression=0)
-    page.setTitle("weekly-report")
-    width, height = A4
-    y = height - 48
-    blocks = _markdown_blocks(content) or [("p", " ")]
-    for kind, text in blocks:
-        size = 16 if kind == "h1" else 14 if kind in {"h2", "h3"} else 11
-        font = "Helvetica" if text.isascii() else "STSong-Light"
-        page.setFont(font, size)
-        prefix = "• " if kind == "li" else ""
-        page.drawString(48, y, f"{prefix}{text}")
-        y -= size + 8
-        if y < 48:
-            page.showPage()
-            y = height - 48
-    page.save()
-    return buffer.getvalue()
-
-
-def render_weekly_report(content: str, output_format: str | None = "md") -> bytes:
-    """Turn synthesizer markdown into the bytes written to the dataset / Seafile."""
-    fmt = normalize_weekly_output_format(output_format)
-    text = "" if content is None else str(content)
-    if fmt == "md":
-        return text.encode("utf-8")
-    if fmt == "docx":
-        return _markdown_to_docx(text)
-    return _markdown_to_pdf(text)
 
 
 def seafile_publish_configured(repo_id: str | None, path: str | None) -> bool:

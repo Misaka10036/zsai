@@ -408,8 +408,6 @@ class Message(ComponentBase):
             return
 
         content = self._strip_thinking(content)
-        import pypandoc
-
         doc_id = get_uuid()
 
         if self._param.output_format.lower() not in {"markdown", "html", "pdf", "docx", "xlsx"}:
@@ -417,19 +415,8 @@ class Message(ComponentBase):
 
         try:
             if self._param.output_format in {"markdown", "html"}:
-                if isinstance(content, str):
-                    converted = pypandoc.convert_text(
-                        content,
-                        to=self._param.output_format,
-                        format="markdown",
-                    )
-                else:
-                    converted = pypandoc.convert_file(
-                        content,
-                        to=self._param.output_format,
-                        format="markdown",
-                    )
-
+                import markdown
+                converted = str(content) if self._param.output_format == "markdown" else markdown.markdown(str(content), extensions=["tables", "fenced_code"])
                 binary_content = converted.encode("utf-8")
 
             elif self._param.output_format == "xlsx":
@@ -542,6 +529,7 @@ class Message(ComponentBase):
                 logging.info(f"Generated Excel with {len(tables)} sheet(s): {[t[0] for t in tables]}")
 
             else:  # pdf, docx
+                import pypandoc
                 with tempfile.NamedTemporaryFile(suffix=f".{self._param.output_format}", delete=False) as tmp:
                     tmp_name = tmp.name
 

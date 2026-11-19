@@ -117,7 +117,7 @@ class Agent(LLM, ToolBase):
             self.chat_mdl.bind_tools(self.toolcall_session, self.tool_meta)
 
     def _fit_messages(self, prompt: str, msg: list[dict]) -> tuple[list[dict] | None, str | None]:
-        msg_fit, fit_error = LLM.fit_messages(prompt, msg, self.chat_mdl.max_length)
+        msg_fit, fit_error = LLM.fit_messages(prompt, msg, self.chat_mdl.max_length, require_full_prompt=self._param.require_full_prompt)
         if fit_error:
             logging.error("Agent prompt fit error: %s", fit_error)
             return None, fit_error

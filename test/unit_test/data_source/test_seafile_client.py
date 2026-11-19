@@ -144,27 +144,6 @@ def test_weekly_report_filename():
         week.weekly_report_filename("2026-W33", "xlsx")
 
 
-def test_render_weekly_report_md_and_office():
-    import zipfile
-    from io import BytesIO
-
-    probe = "WEEKLY-REPORT-PROBE"
-    markdown = f"## 摘要\n{probe}\n- 完成登录"
-    md_blob = week.render_weekly_report(markdown, "md")
-    assert md_blob.decode("utf-8") == markdown
-
-    docx_blob = week.render_weekly_report(markdown, "docx")
-    assert docx_blob[:2] == b"PK"
-    with zipfile.ZipFile(BytesIO(docx_blob)) as archive:
-        xml = archive.read("word/document.xml").decode("utf-8")
-    assert probe in xml
-    assert "摘要" in xml
-
-    pdf_blob = week.render_weekly_report(markdown, "pdf")
-    assert pdf_blob.startswith(b"%PDF")
-    assert probe.encode("utf-8") in pdf_blob or probe.encode("utf-16-be") in pdf_blob
-
-
 def test_normalize_weekly_output_format():
     assert week.normalize_weekly_output_format(None) == "md"
     assert week.normalize_weekly_output_format(".DOCX") == "docx"
