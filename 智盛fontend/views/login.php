@@ -39,7 +39,7 @@
         </div>
         <div class="mb-4">
           <label class="form-label small fw-semibold text-secondary">密码</label>
-          <input type="password" id="loginPassword" class="form-control rounded-3" placeholder="请输入密码" value="admin123" onkeydown="if(event.key==='Enter') doLogin()">
+          <input type="password" id="loginPassword" class="form-control rounded-3" placeholder="请输入密码" onkeydown="if(event.key==='Enter') doLogin()">
         </div>
         <button class="btn btn-primary rounded-pill w-100 py-2 fw-semibold" onclick="doLogin()">立即登录</button>
       </div>

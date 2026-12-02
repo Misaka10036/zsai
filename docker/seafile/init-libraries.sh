@@ -38,9 +38,10 @@ fi
 
 ensure_library() {
   local name="$1"
-  local repos
-  repos="$(curl -sf -H "Authorization: Token ${token}" -H "Accept: application/json" "${URL}/api2/repos/" || true)"
-  if printf '%s' "$repos" | grep -F "\"${name}\"" >/dev/null; then
+  local repos exists
+  repos="$(curl -fsS -H "Authorization: Token ${token}" -H "Accept: application/json" "${URL}/api2/repos/")"
+  exists="$(printf '%s' "$repos" | python3 -c 'import json, sys; print("yes" if any(item.get("name") == sys.argv[1] for item in json.load(sys.stdin)) else "no")' "$name")"
+  if [ "$exists" = yes ]; then
     echo "Seafile library already exists: ${name}"
     return 0
   fi
